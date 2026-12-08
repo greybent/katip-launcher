@@ -1,6 +1,10 @@
 # Changelog
 
-## v88 (current)
+## v89 (current)
+
+- **Feature:** typing `timer ` on its own now lists running timers, soonest to ring first. Each row shows the time remaining and the clock time it will ring. Selecting a running timer (Enter or click) cancels it and refills the search box with its remaining time and label, so it can be edited and re-armed — the launcher has no separate edit dialog, so this reuses the same fill-the-entry mechanism the calculator uses. Previously the timer registry stored only GLib source IDs (nothing to list); it now keeps each timer's label, duration and end time. Pure parse/format helpers were extracted into `providers/timerFormat.js` (dependency-free, unit-tested with `gjs`)
+
+## v88
 
 - **Fix:** Enter/Return stopped activating results on GNOME Shell 51. Shell 51 routes key events through Clutter controllers, so the search entry's `clutter_text` `key-press-event` handler no longer receives the Return key (other keys such as Up/Down/Esc/Tab still arrive). Enter is now also handled via the `clutter_text` `activate` signal, which fires on Enter across Shell 45–51, with a monotonic-time guard against double activation on older shells where both paths fire
 

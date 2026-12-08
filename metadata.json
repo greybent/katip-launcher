@@ -3,7 +3,7 @@
   "description": "A KRunner/Ulauncher-style application launcher for GNOME Shell",
   "uuid": "katip-launcher@local",
   "url": "https://github.com/greybent/katip-launcher",
-  "version": 88,
+  "version": 89,
   "shell-version": [
     "45",
     "46",
