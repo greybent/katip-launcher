@@ -1,6 +1,11 @@
 # Changelog
 
-## v89 (current)
+## v90 (current)
+
+- **Feature:** a running timer now shows a persistent GNOME notification while it counts down. Starting a timer posts a notification (`Timer — ‹label›` / `Rings at HH:MM`) that stays in the notification list with a **Cancel** button; it is removed when the timer fires (replaced by the elapsed alert) or is cancelled from the notification, from the launcher, or on extension disable. Uses the GNOME Shell 46+ `MessageTray` API, wrapped so older shells (45) simply skip the persistent notification and keep the previous behaviour
+- **Fix:** an out-of-range duration such as `timer 999999999h` parsed to a value beyond GLib's `guint`, so `GLib.timeout_add_seconds` threw and — because the result's activation is not wrapped in try/catch — the timer silently failed to start and the launcher was left open. Durations are now bounded (max one year) and over-range input is treated as invalid, so no such row is offered
+
+## v89
 
 - **Feature:** typing `timer ` on its own now lists running timers, soonest to ring first. Each row shows the time remaining and the clock time it will ring. Selecting a running timer (Enter or click) cancels it and refills the search box with its remaining time and label, so it can be edited and re-armed — the launcher has no separate edit dialog, so this reuses the same fill-the-entry mechanism the calculator uses. Previously the timer registry stored only GLib source IDs (nothing to list); it now keeps each timer's label, duration and end time. Pure parse/format helpers were extracted into `providers/timerFormat.js` (dependency-free, unit-tested with `gjs`)
 

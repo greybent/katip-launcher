@@ -36,6 +36,18 @@ export function extractLabel(text) {
         .trim();
 }
 
+// Upper bound on a timer's length. GLib.timeout_add_seconds takes a guint, so a
+// duration over UINT32_MAX throws "value is out of range for uint32"; one year
+// is a generous cap that stays safely inside that range (and keeps
+// GLib.DateTime.add_seconds well-behaved).
+export const MAX_TIMER_SECS = 365 * 24 * 3600;
+
+// Whether a parsed duration can actually be scheduled: positive and within the
+// GLib guint range. Guards against overflow from absurd input like "999999999h".
+export function isSchedulableDuration(seconds) {
+    return seconds > 0 && seconds <= MAX_TIMER_SECS;
+}
+
 export function formatDuration(seconds) {
     const h = Math.floor(seconds / 3600);
     const m = Math.floor((seconds % 3600) / 60);
@@ -58,4 +70,14 @@ export function remainingSecs(endUsec, nowUsec) {
 export function buildEditText(secs, label) {
     const base = `timer ${formatDuration(secs)}`;
     return label ? `${base} ${label}` : base;
+}
+
+// Title/body for the persistent GNOME notification shown while a timer runs.
+// `label` is the display label (falls back to 'Timer' upstream); `endClock` is
+// the preformatted ring time, e.g. "14:32".
+export function notificationText(label, endClock) {
+    return {
+        title: `Timer — ${label}`,
+        body:  `Rings at ${endClock}`,
+    };
 }
