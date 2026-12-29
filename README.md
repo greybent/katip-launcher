@@ -12,11 +12,11 @@ A fast, keyboard-driven launcher for GNOME Shell 45+ — search apps, files, win
 
 ## Preview
 
-<video src="https://github.com/user-attachments/assets/a20aa84c-0b18-4eea-b42e-7164789d1342" controls width="100%"></video>
+<video src="https://github.com/user-attachments/assets/2a33a257-6562-45c7-ac50-aa41f3a984ef" controls width="100%"></video>
 
-<video src="https://github.com/user-attachments/assets/87be1356-e1f0-4dac-8449-779284041c1c" controls width="100%"></video>
+<video src="https://github.com/user-attachments/assets/95e8be5b-f0da-48f1-81d0-742e4f101206" controls width="100%"></video>
 
-<video src="https://github.com/user-attachments/assets/c86ec648-3c87-47bf-89cf-480a836b4ad6" controls width="100%"></video>
+<video src="https://github.com/user-attachments/assets/5f3321f6-2d6a-4567-9a86-4b46cf9bbdd1" controls width="100%"></video>
 
 ---
 
