@@ -8,14 +8,14 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
-import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import { ProviderManager }  from './providerManager.js';
 import { HistoryManager }   from './history.js';
 import { ClipboardHistory } from './providers/clipboardHistory.js';
-import { cancelAllTimers }  from './providers/timer.js';
+import { suspendTimers, resumeTimers } from './providers/timer.js';
+import { DEFAULT_SHORTCUTS } from './defaultShortcuts.js';
 import { LauncherWidget }   from './ui/launcher.js';
 import { KatipIndicator }   from './ui/panelIndicator.js';
 
@@ -33,8 +33,8 @@ export default class KatipLauncher extends Extension {
         this._focusWindowId     = null;
         this._focusGuardId      = null;
         this._indicator         = null;
-        this._clipboardWatchId  = null;
-        this._lastClipboardText = null;
+        this._selectionId       = null;
+        this._idleIds           = new Set();
         this._settingsIds       = [];
         this._savedSearchText   = '';
 
@@ -50,11 +50,6 @@ export default class KatipLauncher extends Extension {
                 else
                     this._stopClipboardWatcher();
             })
-        );
-
-        // Provider order — applied each time the launcher opens (via _open)
-        this._settingsIds.push(
-            this._settings.connect('changed::provider-order', () => this._applyProviderOrder())
         );
 
         // Panel indicator
@@ -73,14 +68,19 @@ export default class KatipLauncher extends Extension {
             Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW,
             () => this._toggle()
         );
+
+        resumeTimers();
     }
 
+    // Also runs whenever the screen locks, and enable() again on unlock.
     disable() {
         Main.wm.removeKeybinding('toggle-launcher');
         this._removeIndicator();
         this._stopClipboardWatcher();
-        cancelAllTimers();
+        suspendTimers();
         this._close();
+        for (const id of this._idleIds) GLib.source_remove(id);
+        this._idleIds.clear();
         this._history?.destroy();
         this._history          = null;
         this._clipboardHistory = null;
@@ -92,50 +92,39 @@ export default class KatipLauncher extends Extension {
         this._settings    = null;
     }
 
-    // ── Background clipboard watcher ─────────────────────────────────────────
-    // Polls clipboard every 3 seconds so history is built even while the
-    // launcher is closed. Only runs when enable-clipboard is true.
+    // ── Clipboard watcher ─────────────────────────────────────────────────────
 
     _startClipboardWatcher() {
-        if (this._clipboardWatchId) return; // already running
-        try {
-            if (!this._settings.get_boolean('enable-clipboard')) return;
-        } catch (_e) { return; }
-
-        const clipboard = St.Clipboard.get_default();
-        if (!clipboard) return;
-
-        this._clipboardWatchId = GLib.timeout_add_seconds(
-            GLib.PRIORITY_DEFAULT_IDLE, 3, () => {
-                if (!this._clipboardWatchId) return GLib.SOURCE_REMOVE;
-                try {
-                    clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, text) => {
-                        if (!this._clipboardHistory) return;
-                        if (!text || !text.trim()) return;
-                        if (text === this._lastClipboardText) return;
-                        this._lastClipboardText = text;
-                        this._clipboardHistory.append(text);
-                    });
-                } catch (_e) {}
-                return GLib.SOURCE_CONTINUE;
-            }
-        );
+        if (this._selectionId || !this._settings.get_boolean('enable-clipboard')) return;
+        this._selectionId = global.display.get_selection().connect('owner-changed',
+            (_selection, type) => {
+                if (type === Meta.SelectionType.SELECTION_CLIPBOARD) this._recordClipboard();
+            });
     }
 
     _stopClipboardWatcher() {
-        if (this._clipboardWatchId) {
-            GLib.source_remove(this._clipboardWatchId);
-            this._clipboardWatchId = null;
-        }
-        this._lastClipboardText = null;
+        if (!this._selectionId) return;
+        global.display.get_selection().disconnect(this._selectionId);
+        this._selectionId = null;
     }
 
-    _applyProviderOrder() {
-        if (!this._providerManager) return;
-        try {
-            const order = this._settings.get_string('provider-order');
-            this._providerManager.applyOrder(order);
-        } catch (_e) {}
+    _recordClipboard() {
+        const clipboard = St.Clipboard.get_default();
+        // Password managers mark what they copy with this type.
+        if (clipboard.get_mimetypes(St.ClipboardType.CLIPBOARD)
+            .includes('x-kde-passwordManagerHint')) return;
+        clipboard.get_text(St.ClipboardType.CLIPBOARD, (_c, text) => {
+            if (this._selectionId && text?.trim()) this._clipboardHistory.append(text);
+        });
+    }
+
+    _addIdle(callback) {
+        const id = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+            this._idleIds.delete(id);
+            callback();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._idleIds.add(id);
     }
 
     // ── Panel indicator ───────────────────────────────────────────────────────
@@ -155,32 +144,7 @@ export default class KatipLauncher extends Extension {
             if (Array.isArray(parsed) && parsed.length > 0) return;
         }
 
-        const defaults = [
-            // Search engines
-            { trigger: 'gg',   label: 'Google',          type: 'search', url: 'https://google.de/search?q={query}' },
-            { trigger: 'aa',   label: 'Amazon',           type: 'search', url: 'https://www.amazon.de/s?k={query}' },
-            { trigger: 'dd',   label: 'DuckDuckGo',       type: 'search', url: 'https://duckduckgo.com/?q={query}' },
-            { trigger: 'ww',   label: 'Wikipedia',        type: 'search', url: 'https://en.wikipedia.org/w/index.php?search={query}' },
-            // Development
-            { trigger: 'gh',   label: 'GitHub',           type: 'search', url: 'https://github.com/search?q={query}' },
-            { trigger: 'so',   label: 'Stack Overflow',   type: 'search', url: 'https://stackoverflow.com/search?q={query}' },
-            { trigger: 'mdn',  label: 'MDN Web Docs',     type: 'search', url: 'https://developer.mozilla.org/en-US/search?q={query}' },
-            { trigger: 'pypi', label: 'PyPI',             type: 'search', url: 'https://pypi.org/search/?q={query}' },
-            // IT / Sysadmin
-            { trigger: 'cve',  label: 'CVE Search',       type: 'search', url: 'https://www.google.com/search?q=CVE+{query}' },
-            { trigger: 'pkg',  label: 'Fedora Packages',  type: 'search', url: 'https://packages.fedoraproject.org/search?searchterm={query}' },
-            { trigger: 'man',  label: 'Linux man pages',  type: 'search', url: 'https://man7.org/linux/man-pages/man1/{query}.1.html' },
-            { trigger: 'ad',   label: 'MS Docs',          type: 'search', url: 'https://learn.microsoft.com/en-us/search/?terms={query}' },
-            // General
-            { trigger: 'yt',   label: 'YouTube',          type: 'search', url: 'https://www.youtube.com/results?search_query={query}' },
-            { trigger: 'maps', label: 'Google Maps',      type: 'search', url: 'https://www.google.com/maps/search/{query}' },
-            { trigger: 'leo',  label: 'LEO Dictionary',   type: 'search', url: 'https://dict.leo.org/german-english/{query}' },
-            { trigger: 'dict', label: 'Duden',            type: 'search', url: 'https://www.duden.de/suchen/dudenonline/{query}' },
-            { trigger: 'wb',   label: 'Wayback Machine',  type: 'search', url: 'https://web.archive.org/web/*/{query}' },
-            // Standalone
-            { trigger: 'cal',  label: 'Google Calendar',  type: 'open',   url: 'https://calendar.google.com' },
-        ];
-        this._settings.set_string('shortcuts', JSON.stringify(defaults));
+        this._settings.set_string('shortcuts', JSON.stringify(DEFAULT_SHORTCUTS));
     }
 
     _applyIndicatorSetting() {
@@ -219,9 +183,21 @@ export default class KatipLauncher extends Extension {
 
     _open() {
         if (this._overlay) return;
+        try {
+            this._build();
+        } catch (e) {
+            console.error('[Katip] could not open the launcher:', e);
+            Main.notifyError('Katip could not open', e.message);
+            this._close();
+            this._backgroundBin?.destroy();
+            this._backgroundBin = null;
+            this._providerManager?.destroy();
+            this._providerManager = null;
+        }
+    }
 
+    _build() {
         this._providerManager = new ProviderManager(this._settings, this._clipboardHistory);
-        this._applyProviderOrder();
 
         const showOverlay = this._settings.get_boolean('show-overlay');
 
@@ -240,8 +216,6 @@ export default class KatipLauncher extends Extension {
         );
         this._overlay.set_width(this._settings.get_int('launcher-width'));
         this._overlay.connect('close', () => this._close());
-
-        // hw canvas chrome added after launcher chrome below
 
         Main.layoutManager.addTopChrome(this._backgroundBin, {
             affectsStruts: false,
@@ -264,10 +238,7 @@ export default class KatipLauncher extends Extension {
                 affectsStruts:   false,
                 trackFullscreen: false,
             });
-            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-                hwCanvas?.reposition?.();
-                return GLib.SOURCE_REMOVE;
-            });
+            this._addIdle(() => hwCanvas.reposition());
         }
 
         // Grab all input so outside clicks reach the overlay event handler below.
@@ -311,10 +282,7 @@ export default class KatipLauncher extends Extension {
         );
 
         const savedText = this._savedSearchText;
-        GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-            this._overlay?.grabFocus(savedText);
-            return GLib.SOURCE_REMOVE;
-        });
+        this._addIdle(() => this._overlay?.grabFocus(savedText));
 
         // Close when the user clicks into another window.
         // The guard flag ignores the first focus change that happens as the

@@ -3,132 +3,96 @@
 
 'use strict';
 
-import { BaseProvider } from './base.js';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
+import { BaseProvider } from './base.js';
+import { reportFailure } from './launch.js';
+import { KNOWN_TERMINALS, terminalArgv } from './terminal.js';
 
-const TRIGGER = 'shell ';
+const ID_PREFIX = 'command:';
+
+// Launchers and interpreters that .desktop files use to start something else.
+// Finding one of these does not make the typed command a graphical app.
+const WRAPPERS = new Set([
+    'env', 'sh', 'bash', 'flatpak', 'snap', 'python', 'python3', 'perl', 'ruby',
+    'node', 'java', 'gjs', 'gio', 'gapplication', 'pkexec', 'sudo', 'dbus-send',
+]);
+
+const basename = path => path.slice(path.lastIndexOf('/') + 1);
 
 /**
- * CommandProvider — runs shell commands via the "shell " prefix.
- *
- * Usage:
- *   shell firefox          → launch silently via Gio.Subprocess
- *   shell htop             → auto-detects no display, opens in terminal
- *   Ctrl+Enter on result   → always force-open in terminal
- *
- * Terminal is read from the 'terminal-app' GSettings key (default: ptyxis).
+ * CommandProvider — "shell <command>" runs a command line.
+ * Known graphical apps start directly, everything else opens in the terminal.
  */
 export class CommandProvider extends BaseProvider {
     get id()       { return 'command'; }
     get label()    { return 'Shell'; }
     get priority() { return 8; } // just after shortcuts, before windows
+    get trigger()  { return 'shell '; }
 
     query(text) {
-        const trimmed = text.trim();
-        if (!trimmed.toLowerCase().startsWith(TRIGGER)) return [];
+        const lead = text.trimStart();
+        if (!lead.toLowerCase().startsWith(this.trigger)) return [];
+        const cmd = lead.slice(this.trigger.length).trim();
+        return cmd ? [this._result(cmd)] : [];
+    }
 
-        const cmd = trimmed.slice(TRIGGER.length).trim();
-        if (!cmd) return [];
+    fromPin(id) {
+        return id.startsWith(ID_PREFIX) ? this._result(id.slice(ID_PREFIX.length)) : null;
+    }
 
-        const terminal = this._settings.get_string('terminal-app') || 'ptyxis';
-        const needsTerm = this._likelyNeedsTerminal(cmd);
-
-        return [{
-            id:         `command:${cmd}`,
+    _result(cmd) {
+        const terminal  = this._settings.get_string('terminal-app').trim() || 'ptyxis';
+        const graphical = this._isGraphicalApp(cmd);
+        return {
+            id:         `${ID_PREFIX}${cmd}`,
             title:      cmd,
-            subtitle:   needsTerm
-                ? `Run in ${terminal} · Ctrl+↵ to keep terminal open`
-                : `Run silently · Ctrl+↵ to run in ${terminal}`,
+            subtitle:   graphical
+                ? `Start directly · Ctrl+↵ to run in ${terminal}`
+                : `Run in ${terminal} · Ctrl+↵ to keep terminal open`,
             icon:       null,
-            iconName:   needsTerm
-                ? 'utilities-terminal-symbolic'
-                : 'system-run-symbolic',
+            iconName:   graphical ? 'system-run-symbolic' : 'utilities-terminal-symbolic',
             badgeLabel: 'shell',
             badgeStyle: 'gray',
-
-            // Enter: run — terminal closes when command exits
-            activate: () => {
-                if (needsTerm) {
-                    this._runInTerminal(cmd, terminal, false);
-                } else {
-                    this._runSilent(cmd);
-                }
+            activate:   () => {
+                if (graphical) this._spawn(['bash', '-c', cmd]);
+                else this._runInTerminal(cmd, terminal, false);
             },
-
-            // Ctrl+Enter: open in terminal and keep it open
             activateAlt:      () => this._runInTerminal(cmd, terminal, true),
             activateAltLabel: `Run in ${terminal} (stay open)`,
-        }];
+        };
     }
 
-    /**
-     * Heuristic: does this command likely need a terminal?
-     * Returns true if the binary exists in PATH but has no .desktop file,
-     * or if the command contains pipes/redirects/shell syntax.
-     */
-    _likelyNeedsTerminal(cmd) {
-        try {
-            // Shell syntax always needs a terminal
-            if (/[|;&<>$`]/.test(cmd)) return true;
+    _isGraphicalApp(cmd) {
+        if (/[|;&<>$`\n]/.test(cmd)) return false;
+        const bin = basename(cmd.split(/\s+/)[0]);
+        if (WRAPPERS.has(bin)) return false;
+        return Shell.AppSystem.get_default().get_installed().some(info =>
+            basename(info.get_executable() ?? '') === bin && !info.get_boolean('Terminal'));
+    }
 
-            // Extract the binary name (first word)
-            const bin = cmd.split(/\s+/)[0];
+    _runInTerminal(cmd, configured, keepOpen) {
+        let terminal = [];
+        try { [, terminal] = GLib.shell_parse_argv(configured); } catch (_e) {}
 
-            // Check if there's a .desktop app for this binary — if so, GUI app
-            const appSystem = Shell.AppSystem.get_default();
-            if (appSystem) {
-                const apps = appSystem.get_installed();
-                for (const app of apps) {
-                    const exe = app.app_info?.get_executable?.() ?? '';
-                    if (exe === bin || exe.endsWith(`/${bin}`)) return false;
-                }
+        if (!terminal.length || !GLib.find_program_in_path(terminal[0])) {
+            const fallback = KNOWN_TERMINALS.find(t => GLib.find_program_in_path(t));
+            if (!fallback) {
+                reportFailure(`Terminal "${configured}" not found`,
+                    new Error('Choose an installed terminal in Settings → Terminal'));
+                return;
             }
-
-            // Not a known GUI app — treat as a CLI tool and prefer a terminal,
-            // both so its output is visible and so errors from unknown binaries
-            // are not swallowed by a silent launch.
-            return true;
-        } catch (e) {
-            console.warn('[Katip] CommandProvider._likelyNeedsTerminal error:', e.message);
-            return true; // safe default
+            terminal = [fallback];
         }
+        this._spawn(terminalArgv(terminal, cmd, keepOpen));
     }
 
-    _runSilent(cmd) {
+    _spawn(argv) {
         try {
-            const [ok, argv] = GLib.shell_parse_argv(cmd);
-            if (!ok || !argv.length) return;
-            const proc = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
-            proc.wait_async(null, null); // don't block
-        } catch (e) {
-            console.warn('[Katip] CommandProvider silent launch failed:', e.message);
-            // Fallback to terminal
-            const terminal = this._settings.get_string('terminal-app') || 'ptyxis';
-            this._runInTerminal(cmd, terminal);
-        }
-    }
-
-    // Run cmd in terminal, optionally keeping it open afterwards.
-    // keepOpen=true wraps with bash -c 'cmd; exec bash' so the window stays.
-    _runInTerminal(cmd, terminal, keepOpen = false) {
-        try {
-            const safeTerm = terminal.replace(/[^a-zA-Z0-9._/-]/g, '');
-            if (!safeTerm) return;
-
-            let argv;
-            if (keepOpen) {
-                // Keep terminal open after command exits by dropping into a shell.
-                // Escape single quotes for the surrounding single-quoted string:
-                // each ' becomes '\'' (close-quote, escaped-quote, reopen-quote).
-                argv = [safeTerm, '-e', `bash -c '${cmd.replace(/'/g, "'\\''")}; exec bash'`];
-            } else {
-                argv = [safeTerm, '-e', cmd];
-            }
             Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE);
         } catch (e) {
-            console.warn('[Katip] CommandProvider terminal launch failed:', e.message);
+            reportFailure('Could not run command', e);
         }
     }
 }

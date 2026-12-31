@@ -10,6 +10,36 @@ import Gio from 'gi://Gio';
 import Gdk from 'gi://Gdk';
 import GLib from 'gi://GLib';
 
+import { DEFAULT_SHORTCUTS } from './defaultShortcuts.js';
+
+// Adw.AlertDialog only exists since libadwaita 1.5 (GNOME 46).
+function createDialog(parent, params) {
+    if (Adw.AlertDialog) {
+        const dialog = new Adw.AlertDialog(params);
+        return { dialog, present: () => dialog.present(parent) };
+    }
+    const dialog = new Adw.MessageDialog({ ...params, transient_for: parent, modal: true });
+    return { dialog, present: () => dialog.present() };
+}
+
+// Row titles and subtitles are parsed as markup; text with & or < in it would
+// otherwise not show up at all.
+const plain = text => GLib.markup_escape_text(String(text), -1);
+
+function clearListBox(listBox) {
+    let child;
+    while ((child = listBox.get_first_child())) listBox.remove(child);
+}
+
+function loadJsonArray(settings, key) {
+    try {
+        const parsed = JSON.parse(settings.get_string(key));
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_e) {
+        return [];
+    }
+}
+
 export default class KatipLauncherPrefs extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
@@ -74,7 +104,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         // Max results
         const maxRow = new Adw.SpinRow({
             title: 'Maximum results',
-            subtitle: 'How many results to show before scrolling',
+            subtitle: 'How many results to show at once',
             adjustment: new Gtk.Adjustment({
                 lower: 3, upper: 20, step_increment: 1, value: 8,
             }),
@@ -98,21 +128,21 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         const BUILTIN_THEMES = ['dark', 'muted', 'light', 'soft', 'pastel', 'system'];
 
         const buildThemeMap = () => {
-            const custom = (() => {
-                try { return JSON.parse(settings.get_string('custom-themes')); }
-                catch (_) { return []; }
-            })();
-            const customNames = Array.isArray(custom) ? custom.map(t => t.name) : [];
+            const customNames = loadJsonArray(settings, 'custom-themes').map(t => t.name);
             return [...BUILTIN_THEMES, ...customNames];
         };
 
+        // Replacing the model selects row 0 and emits notify::selected, which
+        // must not be mistaken for the user picking the first theme.
+        let rebuilding = false;
         const rebuildThemeCombo = () => {
             const map = buildThemeMap();
             const labels = map.map(n => n.charAt(0).toUpperCase() + n.slice(1));
+            const idx = map.indexOf(settings.get_string('color-theme'));
+            rebuilding = true;
             themeCombo.set_model(Gtk.StringList.new(labels));
-            const current = settings.get_string('color-theme');
-            const idx = map.indexOf(current);
-            themeCombo.set_selected(idx >= 0 ? idx : 0);
+            themeCombo.set_selected(Math.max(0, idx));
+            rebuilding = false;
         };
 
         const themeCombo = new Gtk.DropDown({
@@ -122,6 +152,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         rebuildThemeCombo();
 
         themeCombo.connect('notify::selected', () => {
+            if (rebuilding) return;
             const map = buildThemeMap();
             const selected = map[themeCombo.get_selected()];
             if (selected) settings.set_string('color-theme', selected);
@@ -191,9 +222,9 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         // of key events — avoiding the bubble-phase problem where child widgets consume
         // keys before the window controller sees them.
         keybindRow.connect('activated', () => {
-            const dialog = new Adw.AlertDialog({
+            const { dialog, present } = createDialog(window, {
                 heading: 'New keyboard shortcut',
-                body: 'Press the combination you want to use.\nEscape or Backspace to cancel.',
+                body: 'Press a combination with Ctrl, Alt or Super, or a function key.\nEscape or Backspace to cancel.',
                 close_response: 'cancel',
             });
             dialog.add_response('cancel', 'Cancel');
@@ -221,6 +252,10 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 if (modifierKeys.has(keyval)) return true;
 
                 const mask = state & Gtk.accelerator_get_default_mod_mask();
+                // A bare or shifted key would stop working everywhere else.
+                const isFunctionKey = keyval >= Gdk.KEY_F1 && keyval <= Gdk.KEY_F35;
+                if (!(mask & ~Gdk.ModifierType.SHIFT_MASK) && !isFunctionKey) return true;
+
                 const accel = Gtk.accelerator_name(keyval, mask);
                 if (!accel || accel === '') return true;
 
@@ -229,7 +264,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 return true;
             });
 
-            dialog.present(window);
+            present();
         });
 
         connectSetting('changed::toggle-launcher', () => {
@@ -271,10 +306,12 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
 
         const keywords = [
             { kw: 'file, files',          desc: 'File search' },
+            { kw: 'recent',               desc: 'Recently used files' },
             { kw: 'window, windows, win', desc: 'Open windows' },
             { kw: 'app, apps',            desc: 'Applications' },
             { kw: 'calc, calculator',     desc: 'Calculator' },
             { kw: 'web, search',          desc: 'Web search (use /web or /search)' },
+            { kw: 'sn, snippet',          desc: 'Text snippets' },
             { kw: 'shell',                desc: 'Shell command' },
             { kw: 'settings',             desc: 'GNOME Settings panels' },
             { kw: 'timer',                desc: 'Countdown timers' },
@@ -303,7 +340,8 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             { key: 'enable-power',      label: 'Power actions',     subtitle: 'Lock, suspend, log out, restart, shut down · destructive actions ask to confirm' },
             { key: 'enable-clipboard',  label: 'Clipboard history', subtitle: 'Recent clipboard entries · stored unencrypted in your home dir · private mode masks the display only · off by default' },
             { key: 'enable-apps',       label: 'Applications',      subtitle: 'Installed desktop applications' },
-            { key: 'enable-files',      label: 'Files',             subtitle: 'Files found via GNOME Tracker' },
+            { key: 'enable-files',      label: 'Files',             subtitle: 'Files found via the GNOME file index' },
+            { key: 'enable-recent-files', label: 'Recent files',    subtitle: 'Files you opened recently · keyword: recent' },
             // Adw row subtitles are parsed as Pango markup, so the angle
             // brackets must be escaped — unescaped, the whole subtitle failed
             // to render and GTK logged a markup parse error.
@@ -311,21 +349,22 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             { key: 'enable-calculator', label: 'Calculator',        subtitle: 'Math expressions and unit conversions (e.g. 100km to miles)' },
             { key: 'enable-web',        label: 'Web search',        subtitle: 'Search the web via your configured engine' },
         ];
-        // Note: Shortcuts, Shell, Settings, and Timer providers are always enabled (no toggle needed)
+        // Shortcuts, Snippets, Shell, Settings and Timer only respond to a keyword and have no toggle
 
         // ── Display order ─────────────────────────────────────────────────────
         const orderGroup = new Adw.PreferencesGroup({
             title: 'Display order',
-            description: 'Drag to reorder which category appears first when the launcher opens.',
+            description: 'Use the arrows to choose which category appears first.',
         });
         providersPage.add(orderGroup);
 
         // All user-visible provider IDs in their default order
         const ORDER_DEFAULTS = [
             { id: 'windows',    label: 'Open windows' },
-            { id: 'power',      label: 'Power actions' },
             { id: 'clipboard',  label: 'Clipboard' },
             { id: 'apps',       label: 'Applications' },
+            { id: 'power',      label: 'Power actions' },
+            { id: 'recent',     label: 'Recent files' },
             { id: 'files',      label: 'Files' },
             { id: 'process',    label: 'Processes' },
             { id: 'calculator', label: 'Calculator' },
@@ -361,12 +400,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         orderGroup.add(orderListBox);
 
         const renderOrderList = () => {
-            let child = orderListBox.get_first_child();
-            while (child) {
-                const next = child.get_next_sibling();
-                orderListBox.remove(child);
-                child = next;
-            }
+            clearListBox(orderListBox);
             const order = loadOrder();
             order.forEach((id, idx) => {
                 const def   = ORDER_DEFAULTS.find(d => d.id === id);
@@ -522,6 +556,11 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 engineUrlRow.set_tooltip_text('URL must start with https:// or http://');
                 return;
             }
+            if (!url.includes('{query}')) {
+                engineUrlRow.add_css_class('error');
+                engineUrlRow.set_tooltip_text('The URL needs {query} where the search term goes');
+                return;
+            }
             engineUrlRow.remove_css_class('error');
             engineUrlRow.set_tooltip_text('Use {query} as the placeholder for the search term');
             settings.set_string('web-search-engine', url);
@@ -577,11 +616,11 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         }));
         usageGroup.add(new Adw.ActionRow({
             title: 'Enter',
-            subtitle: 'Smart launch — GUI apps run silently, CLI tools open in terminal',
+            subtitle: 'Graphical apps start directly, everything else opens in the terminal',
         }));
         usageGroup.add(new Adw.ActionRow({
             title: 'Ctrl+Enter',
-            subtitle: 'Always run in the configured terminal',
+            subtitle: 'Run in the terminal and keep it open afterwards',
         }));
 
         const termRow = new Adw.EntryRow({
@@ -589,10 +628,10 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             show_apply_button: true,
         });
         termRow.set_tooltip_text('Name or full path of the terminal app, e.g. ptyxis, kgx, gnome-terminal, alacritty');
-        termRow.set_text(settings.get_string('terminal-app') ?? 'kgx');
-        termRow.connect('apply', () => settings.set_string('terminal-app', termRow.get_text().trim() || 'kgx'));
+        termRow.set_text(settings.get_string('terminal-app') ?? 'ptyxis');
+        termRow.connect('apply', () => settings.set_string('terminal-app', termRow.get_text().trim() || 'ptyxis'));
         connectSetting('changed::terminal-app', () => {
-            const v = settings.get_string('terminal-app') ?? 'kgx';
+            const v = settings.get_string('terminal-app') ?? 'ptyxis';
             if (termRow.get_text() !== v) termRow.set_text(v);
         });
         termGroup.add(termRow);
@@ -605,6 +644,14 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         window.add(shortcutsPage);
 
         this._buildShortcutsEditor(shortcutsPage, settings, connectSetting);
+
+        // ── Page: Snippets ────────────────────────────────────────────────
+        const snippetsPage = new Adw.PreferencesPage({
+            title: 'Snippets',
+            icon_name: 'edit-copy-symbolic',
+        });
+        window.add(snippetsPage);
+        this._buildSnippetsEditor(snippetsPage, settings, connectSetting);
 
         // ── Page: Custom Themes ───────────────────────────────────────────
         const themesPage = new Adw.PreferencesPage({
@@ -840,7 +887,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         ];
 
         for (const [title, subtitle] of detailRows) {
-            const row = new Adw.ActionRow({ title, subtitle });
+            const row = new Adw.ActionRow({ title, subtitle: plain(subtitle) });
             // Long values (the install path especially) need to be selectable
             // so they can be copied into a bug report.
             row.set_subtitle_selectable(true);
@@ -978,7 +1025,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         // Header group — title and description only, no rows
         const headerGroup = new Adw.PreferencesGroup({
             title: 'Search paths',
-            description: 'Directories to include in file search. Use ~ for your home folder.',
+            description: 'Folders to include in file search, e.g. ~ or ~/Documents. Folders in your home use the file index; others are searched directly.',
         });
         page.add(headerGroup);
 
@@ -994,19 +1041,13 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         headerGroup.add(listBox);
 
         const renderPaths = () => {
-            // Remove all current rows
-            let child = listBox.get_first_child();
-            while (child) {
-                const next = child.get_next_sibling();
-                listBox.remove(child);
-                child = next;
-            }
+            clearListBox(listBox);
 
             const current = settings.get_strv('file-search-paths');
             for (let i = 0; i < current.length; i++) {
                 const path = current[i];
                 const idx  = i; // capture loop index for the closure
-                const row = new Adw.ActionRow({ title: path });
+                const row = new Adw.ActionRow({ title: plain(path) });
 
                 const removeBtn = new Gtk.Button({
                     icon_name: 'list-remove-symbolic',
@@ -1041,7 +1082,11 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         addRow.set_tooltip_text('Use ~ for your home folder, or enter an absolute path');
         addRow.connect('apply', () => {
             const val = addRow.get_text().trim();
-            if (!val) return;
+            if (!/^(~$|~\/|\/)/.test(val)) {
+                addRow.add_css_class('error');
+                return;
+            }
+            addRow.remove_css_class('error');
             const current = settings.get_strv('file-search-paths');
             if (!current.includes(val))
                 settings.set_strv('file-search-paths', [...current, val]);
@@ -1067,15 +1112,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         });
         headerGroup.add(listBox);
 
-        const loadShortcuts = () => {
-            try {
-                // A hand-edited dconf value can be any JSON — anything but an
-                // array would blow up in commitForm/renderList below.
-                const parsed = JSON.parse(settings.get_string('shortcuts'));
-                return Array.isArray(parsed) ? parsed : [];
-            }
-            catch (_) { return []; }
-        };
+        const loadShortcuts = () => loadJsonArray(settings, 'shortcuts');
         const saveShortcuts = (arr) =>
             settings.set_string('shortcuts', JSON.stringify(arr));
 
@@ -1164,7 +1201,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             typeSwitch.set_active(sc.type === 'search');
             saveBtn.set_label('Update');
             cancelBtn.set_visible(true);
-            formGroup.set_title(`Editing: ${sc.trigger}`);
+            formGroup.set_title(`Editing: ${plain(sc.trigger)}`);
         };
 
         const commitForm = () => {
@@ -1178,6 +1215,11 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             if (!/^https?:\/\//i.test(url)) {
                 urlRow.add_css_class('error');
                 urlRow.set_tooltip_text('URL must start with https:// or http://');
+                return;
+            }
+            if (type === 'search' && !url.includes('{query}')) {
+                urlRow.add_css_class('error');
+                urlRow.set_tooltip_text('A search URL needs {query} where the search term goes');
                 return;
             }
             urlRow.remove_css_class('error');
@@ -1209,12 +1251,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         // ── List renderer ────────────────────────────────────────────────
 
         const renderList = () => {
-            let child = listBox.get_first_child();
-            while (child) {
-                const next = child.get_next_sibling();
-                listBox.remove(child);
-                child = next;
-            }
+            clearListBox(listBox);
 
             const shortcuts = loadShortcuts();
             if (shortcuts.length === 0) {
@@ -1229,8 +1266,8 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 const sc = shortcuts[i];
                 const typeLabel = sc.type === 'search' ? 'search' : 'open';
                 const row = new Adw.ActionRow({
-                    title:    `${sc.trigger}  —  ${sc.label ?? sc.trigger}`,
-                    subtitle: `[${typeLabel}]  ${sc.url ?? ''}`,
+                    title:    plain(`${sc.trigger}  —  ${sc.label ?? sc.trigger}`),
+                    subtitle: plain(`[${typeLabel}]  ${sc.url ?? ''}`),
                     activatable: false,
                 });
 
@@ -1253,6 +1290,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 });
                 removeBtn.connect('clicked', () => {
                     if (editIndex === i) clearForm();
+                    else if (editIndex > i) editIndex--;
                     const updated = loadShortcuts().filter((_, idx) => idx !== i);
                     saveShortcuts(updated);
                 });
@@ -1271,7 +1309,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
 
         const resetRow = new Adw.ActionRow({
             title: 'Reset to defaults',
-            subtitle: 'Restores gg, aa, dd, ww — your custom shortcuts will be removed',
+            subtitle: `Restores the ${DEFAULT_SHORTCUTS.length} built-in shortcuts — your own will be removed`,
         });
         const resetBtn = new Gtk.Button({
             label: 'Reset',
@@ -1279,44 +1317,134 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             css_classes: ['destructive-action'],
         });
         resetBtn.connect('clicked', () => {
-            const dialog = new Adw.MessageDialog({
-                transient_for: page.get_root(),
+            const { dialog, present } = createDialog(page.get_root(), {
                 heading: 'Reset shortcuts?',
-                body: 'This will replace all shortcuts with the four defaults. This cannot be undone.',
+                body: 'This replaces all shortcuts with the built-in ones. It cannot be undone.',
             });
             dialog.add_response('cancel', 'Cancel');
             dialog.add_response('reset',  'Reset');
             dialog.set_response_appearance('reset', Adw.ResponseAppearance.DESTRUCTIVE);
             dialog.connect('response', (_d, response) => {
                 if (response === 'reset') {
-                    const defaults = [
-                        { trigger: 'gg',   label: 'Google',         type: 'search', url: 'https://google.de/search?q={query}' },
-                        { trigger: 'aa',   label: 'Amazon',          type: 'search', url: 'https://www.amazon.de/s?k={query}' },
-                        { trigger: 'dd',   label: 'DuckDuckGo',      type: 'search', url: 'https://duckduckgo.com/?q={query}' },
-                        { trigger: 'ww',   label: 'Wikipedia',       type: 'search', url: 'https://en.wikipedia.org/w/index.php?search={query}' },
-                        { trigger: 'gh',   label: 'GitHub',          type: 'search', url: 'https://github.com/search?q={query}' },
-                        { trigger: 'so',   label: 'Stack Overflow',  type: 'search', url: 'https://stackoverflow.com/search?q={query}' },
-                        { trigger: 'mdn',  label: 'MDN Web Docs',    type: 'search', url: 'https://developer.mozilla.org/en-US/search?q={query}' },
-                        { trigger: 'pypi', label: 'PyPI',            type: 'search', url: 'https://pypi.org/search/?q={query}' },
-                        { trigger: 'cve',  label: 'CVE Search',      type: 'search', url: 'https://www.google.com/search?q=CVE+{query}' },
-                        { trigger: 'pkg',  label: 'Fedora Packages', type: 'search', url: 'https://packages.fedoraproject.org/search?searchterm={query}' },
-                        { trigger: 'man',  label: 'Linux man pages', type: 'search', url: 'https://man7.org/linux/man-pages/man1/{query}.1.html' },
-                        { trigger: 'ad',   label: 'MS Docs',         type: 'search', url: 'https://learn.microsoft.com/en-us/search/?terms={query}' },
-                        { trigger: 'yt',   label: 'YouTube',         type: 'search', url: 'https://www.youtube.com/results?search_query={query}' },
-                        { trigger: 'maps', label: 'Google Maps',     type: 'search', url: 'https://www.google.com/maps/search/{query}' },
-                        { trigger: 'leo',  label: 'LEO Dictionary',  type: 'search', url: 'https://dict.leo.org/german-english/{query}' },
-                        { trigger: 'dict', label: 'Duden',           type: 'search', url: 'https://www.duden.de/suchen/dudenonline/{query}' },
-                        { trigger: 'wb',   label: 'Wayback Machine', type: 'search', url: 'https://web.archive.org/web/*/{query}' },
-                        { trigger: 'cal',  label: 'Google Calendar', type: 'open',   url: 'https://calendar.google.com' },
-                    ];
-                    saveShortcuts(defaults);
+                    saveShortcuts(DEFAULT_SHORTCUTS);
                     clearForm();
                 }
             });
-            dialog.present();
+            present();
         });
         resetRow.add_suffix(resetBtn);
         resetGroup.add(resetRow);
+    }
+
+    // ── Snippets editor ───────────────────────────────────────────────────
+
+    _buildSnippetsEditor(page, settings, connectSetting) {
+        const load = () => loadJsonArray(settings, 'snippets');
+        const save = arr => settings.set_string('snippets', JSON.stringify(arr));
+        let editIndex = -1;
+
+        const listGroup = new Adw.PreferencesGroup({
+            title: 'Text snippets',
+            description: 'Type "sn " and part of the name in the launcher, then press Enter to copy the text. Stored unencrypted, so not for passwords.',
+        });
+        page.add(listGroup);
+        const listBox = new Gtk.ListBox({
+            selection_mode: Gtk.SelectionMode.NONE,
+            css_classes: ['boxed-list'],
+        });
+        listGroup.add(listBox);
+
+        const formGroup = new Adw.PreferencesGroup({ title: 'Add snippet' });
+        page.add(formGroup);
+        const nameRow = new Adw.EntryRow({ title: 'Name' });
+        formGroup.add(nameRow);
+
+        const textView = new Gtk.TextView({
+            wrap_mode: Gtk.WrapMode.WORD_CHAR,
+            accepts_tab: false,
+            top_margin: 12, bottom_margin: 12, left_margin: 12, right_margin: 12,
+        });
+        const textFrame = new Gtk.ScrolledWindow({
+            child: textView,
+            min_content_height: 140,
+            margin_top: 12,
+            css_classes: ['card'],
+        });
+        formGroup.add(textFrame);
+
+        const cancelBtn = new Gtk.Button({ label: 'Cancel', visible: false, css_classes: ['flat'] });
+        const saveBtn   = new Gtk.Button({ label: 'Add', css_classes: ['suggested-action'] });
+        const btnBox = new Gtk.Box({ spacing: 8, margin_top: 12, halign: Gtk.Align.END });
+        btnBox.append(cancelBtn);
+        btnBox.append(saveBtn);
+        formGroup.add(btnBox);
+
+        const setForm = (index, { name, text }) => {
+            editIndex = index;
+            nameRow.set_text(name);
+            nameRow.remove_css_class('error');
+            textView.buffer.text = text;
+            formGroup.set_title(index < 0 ? 'Add snippet' : `Editing: ${plain(name)}`);
+            saveBtn.set_label(index < 0 ? 'Add' : 'Update');
+            cancelBtn.set_visible(index >= 0);
+        };
+        const clearForm = () => setForm(-1, { name: '', text: '' });
+
+        cancelBtn.connect('clicked', clearForm);
+        saveBtn.connect('clicked', () => {
+            const name     = nameRow.get_text().trim();
+            const text     = textView.buffer.text;
+            const snippets = load();
+            // Names identify snippets, so two may not share one.
+            const taken = snippets.some((s, i) => i !== editIndex && s.name === name);
+            if (!name || taken) {
+                nameRow.add_css_class('error');
+                nameRow.set_tooltip_text(taken ? 'This name is already used' : 'Enter a name');
+                return;
+            }
+            if (!text) return;
+            if (editIndex >= 0) snippets[editIndex] = { name, text };
+            else snippets.push({ name, text });
+            save(snippets);
+            clearForm();
+        });
+
+        const render = () => {
+            clearListBox(listBox);
+            const snippets = load();
+            if (!snippets.length)
+                listBox.append(new Adw.ActionRow({ title: 'No snippets yet', subtitle: 'Add one using the form below' }));
+            snippets.forEach((snippet, i) => {
+                const row = new Adw.ActionRow({
+                    title: plain(snippet.name),
+                    subtitle: plain(snippet.text),
+                    subtitle_lines: 2,
+                });
+                const editBtn = new Gtk.Button({
+                    icon_name: 'document-edit-symbolic',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat'],
+                    tooltip_text: 'Edit snippet',
+                });
+                editBtn.connect('clicked', () => setForm(i, snippet));
+                const removeBtn = new Gtk.Button({
+                    icon_name: 'list-remove-symbolic',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['destructive-action', 'flat'],
+                    tooltip_text: 'Remove snippet',
+                });
+                removeBtn.connect('clicked', () => {
+                    if (editIndex === i) clearForm();
+                    else if (editIndex > i) editIndex--;
+                    save(load().filter((_, j) => j !== i));
+                });
+                row.add_suffix(editBtn);
+                row.add_suffix(removeBtn);
+                listBox.append(row);
+            });
+        };
+        render();
+        connectSetting('changed::snippets', render);
     }
 
     // ── Custom themes editor ──────────────────────────────────────────────────
@@ -1339,13 +1467,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             { key: 'sectionLabel',    label: 'Section label',     hint: 'color: rgba(...);' },
         ];
 
-        const loadThemes = () => {
-            try {
-                const parsed = JSON.parse(settings.get_string('custom-themes'));
-                return Array.isArray(parsed) ? parsed : [];
-            }
-            catch (_) { return []; }
-        };
+        const loadThemes = () => loadJsonArray(settings, 'custom-themes');
         const saveThemes = arr =>
             settings.set_string('custom-themes', JSON.stringify(arr));
 
@@ -1369,12 +1491,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
         let editIndex = -1;
 
         const renderList = () => {
-            let child = listBox.get_first_child();
-            while (child) {
-                const next = child.get_next_sibling();
-                listBox.remove(child);
-                child = next;
-            }
+            clearListBox(listBox);
             const themes = loadThemes();
             if (themes.length === 0) {
                 listBox.append(new Adw.ActionRow({
@@ -1386,7 +1503,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
             for (let i = 0; i < themes.length; i++) {
                 const t = themes[i];
                 const row = new Adw.ActionRow({
-                    title: t.name,
+                    title: plain(t.name),
                     subtitle: `Based on ${t.base} · ${Object.keys(t.overrides ?? {}).length} overrides`,
                 });
                 const editBtn = new Gtk.Button({
@@ -1406,6 +1523,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 });
                 removeBtn.connect('clicked', () => {
                     if (editIndex === i) clearForm();
+                    else if (editIndex > i) editIndex--;
                     saveThemes(loadThemes().filter((_, idx) => idx !== i));
                     // If this was the active theme, fall back to dark
                     if (settings.get_string('color-theme') === t.name)
@@ -1494,7 +1612,7 @@ export default class KatipLauncherPrefs extends ExtensionPreferences {
                 fieldRows[key].set_text(t.overrides?.[key] ?? '');
             saveBtn.set_label('Update theme');
             cancelBtn.set_visible(true);
-            formGroup.set_title(`Editing: ${t.name}`);
+            formGroup.set_title(`Editing: ${plain(t.name)}`);
         };
 
         const sanitiseOverrideValue = val => {

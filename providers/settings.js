@@ -5,14 +5,19 @@
 
 import { BaseProvider } from './base.js';
 import Gio from 'gi://Gio';
+import Shell from 'gi://Shell';
+import { launchContext, reportFailure } from './launch.js';
 
 const TRIGGER = 'settings ';
 
-// GNOME Settings panels — display name + D-Bus activation path
+// `panel` is what gnome-control-center calls it today and names the launcher
+// file it installs (gnome-<panel>-panel.desktop). That file holds the right
+// arguments for the installed version, which matters because several panels
+// moved below "system" in GNOME 46.
 const PANELS = [
     { name: 'Wi-Fi',              keywords: ['wifi', 'wireless', 'network', 'wlan'],     panel: 'wifi' },
     { name: 'Bluetooth',          keywords: ['bluetooth', 'bt'],                          panel: 'bluetooth' },
-    { name: 'Display',            keywords: ['display', 'screen', 'resolution', 'monitor', 'hdmi'], panel: 'display' },
+    { name: 'Display',            keywords: ['display', 'screen', 'resolution', 'monitor', 'hdmi', 'night light'], panel: 'display' },
     { name: 'Sound',              keywords: ['sound', 'audio', 'volume', 'speaker', 'microphone', 'mic'], panel: 'sound' },
     { name: 'Power',              keywords: ['power', 'battery', 'sleep', 'suspend'],    panel: 'power' },
     { name: 'Notifications',      keywords: ['notifications', 'notify', 'alerts'],       panel: 'notifications' },
@@ -23,12 +28,13 @@ const PANELS = [
     { name: 'Keyboard',           keywords: ['keyboard', 'shortcut', 'input'],           panel: 'keyboard' },
     { name: 'Mouse & Touchpad',   keywords: ['mouse', 'touchpad', 'pointer', 'cursor'],  panel: 'mouse' },
     { name: 'Printers',           keywords: ['printer', 'print', 'cups'],                panel: 'printers' },
-    { name: 'Region & Language',  keywords: ['language', 'locale', 'region', 'timezone', 'format'], panel: 'region' },
+    { name: 'Color',              keywords: ['color', 'colour', 'icc', 'calibration'],   panel: 'color' },
+    { name: 'Region & Language',  keywords: ['language', 'locale', 'region', 'format'],  panel: 'region',   args: ['system', 'region'] },
     { name: 'Accessibility',      keywords: ['accessibility', 'a11y', 'contrast', 'zoom'], panel: 'universal-access' },
-    { name: 'Users',              keywords: ['users', 'accounts', 'password', 'user'],   panel: 'user-accounts' },
-    { name: 'Date & Time',        keywords: ['date', 'time', 'clock', 'ntp'],            panel: 'datetime' },
-    { name: 'About',              keywords: ['about', 'system', 'info', 'version'],      panel: 'info-overview' },
-    { name: 'Appearance',         keywords: ['appearance', 'theme', 'wallpaper', 'dark', 'light'], panel: 'background' },
+    { name: 'Users',              keywords: ['users', 'accounts', 'password', 'user'],   panel: 'users',    args: ['system', 'users'] },
+    { name: 'Date & Time',        keywords: ['date', 'time', 'clock', 'ntp', 'timezone'], panel: 'datetime', args: ['system', 'datetime'] },
+    { name: 'About',              keywords: ['about', 'system', 'info', 'version'],      panel: 'about',    args: ['system', 'about'] },
+    { name: 'Appearance',         keywords: ['appearance', 'theme', 'wallpaper', 'dark', 'light', 'background'], panel: 'background' },
     { name: 'Apps',               keywords: ['apps', 'applications', 'default'],         panel: 'applications' },
     { name: 'Network',            keywords: ['network', 'vpn', 'proxy', 'ethernet', 'lan'], panel: 'network' },
     { name: 'Multitasking',       keywords: ['multitasking', 'workspaces', 'overview'],  panel: 'multitasking' },
@@ -37,7 +43,8 @@ const PANELS = [
 export class SettingsProvider extends BaseProvider {
     get id()       { return 'settings'; }
     get label()    { return 'Settings'; }
-    get priority() { return 12; } // between command and windows
+    get priority() { return 9; } // just after command, before windows
+    get trigger()  { return TRIGGER; }
 
     query(text) {
         // trimStart, not trim: trimming the end turned "settings " back into
@@ -57,7 +64,16 @@ export class SettingsProvider extends BaseProvider {
             p.keywords.some(k => k.includes(needle))
         );
 
-        return matches.map(p => ({
+        return matches.map(p => this._result(p));
+    }
+
+    fromPin(id) {
+        const panel = PANELS.find(p => id === `settings:${p.panel}`);
+        return panel ? this._result(panel) : null;
+    }
+
+    _result(p) {
+        return {
             id:         `settings:${p.panel}`,
             title:      p.name,
             subtitle:   'GNOME Settings',
@@ -65,21 +81,17 @@ export class SettingsProvider extends BaseProvider {
             iconName:   'preferences-system-symbolic',
             badgeLabel: 'settings',
             badgeStyle: 'blue',
-            activate:   () => this._openPanel(p.panel),
-            activateAlt: null,
-        }));
+            activate:   () => this._openPanel(p),
+        };
     }
 
-    _openPanel(panel) {
+    _openPanel({ panel, args }) {
         try {
-            Gio.AppInfo.launch_default_for_uri(`gnome-control-center://${panel}`, null);
-        } catch (_e) {
-            // Fallback: launch gnome-control-center directly
-            try {
-                Gio.Subprocess.new(['gnome-control-center', panel], Gio.SubprocessFlags.NONE);
-            } catch (e) {
-                console.warn('[Katip] SettingsProvider: cannot open panel', panel, e.message);
-            }
+            const app = Shell.AppSystem.get_default().lookup_app(`gnome-${panel}-panel.desktop`);
+            if (app?.app_info) app.app_info.launch([], launchContext());
+            else Gio.Subprocess.new(['gnome-control-center', ...(args ?? [panel])], Gio.SubprocessFlags.NONE);
+        } catch (e) {
+            reportFailure('Could not open Settings', e);
         }
     }
 }

@@ -5,8 +5,12 @@
 
 import { BaseProvider } from './base.js';
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import { reportFailure } from './launch.js';
 
-// Each action: keywords to match, display info, the command to run, and whether
+// Each action: keywords to match, display info, the command to run (lock goes
+// through the shell instead), and whether
 // it is destructive (loses your session / powers off the machine) and therefore
 // requires a two-step Enter-to-confirm before it fires. Non-destructive actions
 // (lock, suspend) run immediately on the first Enter.
@@ -16,7 +20,6 @@ const ACTIONS = [
         keywords: ['lock'],
         icon: 'system-lock-screen-symbolic',
         destructive: false,
-        argv: ['loginctl', 'lock-session'],
     },
     {
         id: 'suspend', title: 'Suspend',
@@ -108,6 +111,13 @@ export class PowerProvider extends BaseProvider {
             .map(a => this._actionResult(a, a.keywords.includes(needle)));
     }
 
+    // Destructive actions are not pinnable: they would sit under the cursor
+    // every time the launcher opens.
+    fromPin(id) {
+        const action = ACTIONS.find(a => id === `power:${a.id}` && !a.destructive);
+        return action ? this._actionResult(action, false) : null;
+    }
+
     _matches(action, needle) {
         return action.keywords.some(k => k.startsWith(needle) || needle.startsWith(k));
     }
@@ -156,10 +166,19 @@ export class PowerProvider extends BaseProvider {
 
     _run(action) {
         this._armed = null;
+        if (action.id === 'lock') {
+            // The lock screen needs the input grab the launcher still holds,
+            // so wait until the launcher has closed.
+            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                Main.screenShield?.lock(true);
+                return GLib.SOURCE_REMOVE;
+            });
+            return;
+        }
         try {
             Gio.Subprocess.new(action.argv, Gio.SubprocessFlags.NONE);
         } catch (e) {
-            console.warn(`[Katip] PowerProvider: ${action.id} failed:`, e.message);
+            reportFailure(`${action.title} failed`, e);
         }
     }
 }

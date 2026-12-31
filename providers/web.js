@@ -4,7 +4,7 @@
 'use strict';
 
 import { BaseProvider } from './base.js';
-import Gio from 'gi://Gio';
+import { launchWebUrl } from './launch.js';
 
 // Matches bare domains (google.com, sub.domain.co.uk) and https/http URLs only
 const URL_RE = /^(https?:\/\/)?([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(\/\S*)?$/;
@@ -51,17 +51,14 @@ export class WebProvider extends BaseProvider {
                 // above everything, regardless of how often the search result
                 // below has been used.
                 forceTop:   true,
-                activate:   () => {
-                    if (/^https?:\/\//i.test(url))
-                        Gio.AppInfo.launch_default_for_uri(url, null);
-                },
+                activate:   () => launchWebUrl(url),
             });
         }
 
         // ── Web search ───────────────────────────────────────────────────────
         const engineUrl   = this._settings.get_string('web-search-engine');
         const engineLabel = this._settings.get_string('web-search-label');
-        const searchUrl   = engineUrl.replaceAll('{query}', encodeURIComponent(trimmed));
+        const searchUrl   = engineUrl.replaceAll('{query}', () => encodeURIComponent(trimmed));
 
         results.push({
             // Per-query id, matching the fix applied to clipboard entries in
@@ -78,12 +75,15 @@ export class WebProvider extends BaseProvider {
             iconName:   'system-search-symbolic',
             badgeLabel: 'web',
             badgeStyle: 'purple',
-            activate:   () => {
-                if (/^https?:\/\//i.test(searchUrl))
-                    Gio.AppInfo.launch_default_for_uri(searchUrl, null);
-            },
+            activate:   () => launchWebUrl(searchUrl),
         });
 
         return results;
+    }
+
+    // Ids carry at most 128 characters; anything longer cannot be rebuilt.
+    fromPin(id) {
+        const query = /^web:(?:url|search):(.+)$/s.exec(id)?.[1];
+        return query ? this.query(query).find(r => r.id === id) ?? null : null;
     }
 }

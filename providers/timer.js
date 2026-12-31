@@ -3,11 +3,11 @@
 
 'use strict';
 
-import { BaseProvider } from './base.js';
 import GLib from 'gi://GLib';
-import Gio from 'gi://Gio';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import { BaseProvider } from './base.js';
+import { readJson, writeJson } from '../storage.js';
 import {
     parseDuration,
     extractLabel,
@@ -16,190 +16,180 @@ import {
     buildEditText,
     notificationText,
     isSchedulableDuration,
+    elapsedText,
+    parseSavedTimers,
 } from './timerFormat.js';
 
-const TRIGGER = 'timer ';
+const FILE = 'timers.json';
 
-// Module-level registry of running timers, keyed by their GLib source id.
-// Timers must outlive the provider (which is destroyed every time the launcher
-// closes), so they are tracked here rather than on the instance. Each entry:
-//   { id, label, labelRaw, display, endUsec, endClock, notification }
-// cancelAllTimers() is called from the extension's disable() so nothing fires
-// after the extension unloads.
-const ACTIVE_TIMERS = new Map();
+// GLib timeouts stand still while the computer sleeps, so the clock is checked
+// at least this often instead of sleeping for the whole duration.
+const MAX_TICK_MS = 60_000;
 
-// A single shared MessageTray source for all running-timer notifications. GNOME
-// destroys a source once its last notification is gone, so this is recreated on
-// demand and cleared when the shell tears it down.
+// Running timers: id → { id, label, labelRaw, display, endUsec, notification }.
+// Module-level because providers only live while the launcher is open. Also
+// saved to disk: GNOME disables extensions whenever the screen locks, and a
+// timer has to survive that.
+const TIMERS = new Map();
+let _nextId = 1;
+let _tickId = 0;
 let _source = null;
 
-function _getSource() {
-    if (_source) return _source;
-    const source = new MessageTray.Source({
-        title:    'Katip Timer',
-        iconName: 'alarm-symbolic',
-    });
-    source.connect('destroy', () => { if (_source === source) _source = null; });
-    Main.messageTray.add(source);
-    _source = source;
-    return source;
+const clockTime = usec =>
+    GLib.DateTime.new_from_unix_local(Math.round(usec / 1_000_000)).format('%H:%M');
+
+function _save() {
+    writeJson(FILE, [...TIMERS.values()]
+        .map(({ label, labelRaw, display, endUsec }) => ({ label, labelRaw, display, endUsec })));
 }
 
-// Post the persistent "timer running" notification (stays in the list until the
-// timer fires or is cancelled) with a Cancel action. Wrapped in try/catch: the
-// object-arg MessageTray API is GNOME Shell 46+, so on older shells this simply
-// no-ops and the timer still runs and still notifies on elapse.
-function _showRunningNotification(entry) {
-    try {
-        const source = _getSource();
-        const { title, body } = notificationText(entry.label, entry.endClock);
-        const notification = new MessageTray.Notification({
-            source,
-            title,
-            body,
-            iconName:    'alarm-symbolic',
-            isTransient: false,                 // stay in the list until dismissed
-            resident:    true,                  // Cancel action won't auto-destroy it
-            urgency:     MessageTray.Urgency.NORMAL,
+function _schedule() {
+    if (_tickId) GLib.source_remove(_tickId);
+    _tickId = 0;
+    if (!TIMERS.size) return;
+    const next  = Math.min(...[...TIMERS.values()].map(t => t.endUsec));
+    const delay = Math.ceil((next - GLib.get_real_time()) / 1000);
+    _tickId = GLib.timeout_add(
+        GLib.PRIORITY_DEFAULT, Math.max(0, Math.min(delay, MAX_TICK_MS)), () => {
+            _tickId = 0;
+            _ringDue();
+            _schedule();
+            return GLib.SOURCE_REMOVE;
         });
-        notification.addAction('Cancel', () => cancelTimer(entry.id));
-        notification.connect('destroy', () => { entry.notification = null; });
-        source.addNotification(notification);
-        entry.notification = notification;
-    } catch (e) {
-        console.warn('[Katip] TimerProvider could not post running notification:', e.message);
-    }
 }
 
-function _destroyNotification(entry) {
-    if (entry?.notification) {
-        try { entry.notification.destroy(); } catch (_e) {}
-        entry.notification = null;
+function _ringDue() {
+    const now = GLib.get_real_time();
+    const due = [...TIMERS.values()].filter(t => t.endUsec <= now);
+    for (const timer of due) {
+        _remove(timer);
+        const body = elapsedText(timer.display, clockTime(timer.endUsec),
+            (now - timer.endUsec) / 1_000_000);
+        // Not Main.notify(): that one is transient and leaves no trace for
+        // someone who was away from the screen when the timer rang.
+        if (!_notify(`Timer: ${timer.label}`, body, { urgency: MessageTray.Urgency.HIGH }))
+            Main.notify(`Timer: ${timer.label}`, body);
     }
+    if (due.length) _save();
 }
 
-// Cancel a running timer: stop its GLib source, drop it from the registry and
-// remove its notification. Exported so the Cancel action and teardown share it.
+function _add(timer, { announce }) {
+    const entry = { ...timer, id: _nextId++, notification: null };
+    TIMERS.set(entry.id, entry);
+
+    const { title, body } = notificationText(entry.label, clockTime(entry.endUsec));
+    entry.notification = _notify(title, body, { resident: true, acknowledged: !announce });
+    entry.notification?.addAction('Cancel', () => cancelTimer(entry.id));
+    entry.notification?.connect('destroy', () => { entry.notification = null; });
+}
+
+function _remove(timer) {
+    TIMERS.delete(timer.id);
+    timer.notification?.destroy();
+}
+
 function cancelTimer(id) {
-    const entry = ACTIVE_TIMERS.get(id);
-    if (!entry) return;
-    try { GLib.source_remove(id); } catch (_e) {}
-    ACTIVE_TIMERS.delete(id);
-    _destroyNotification(entry);
+    const timer = TIMERS.get(id);
+    if (!timer) return;
+    _remove(timer);
+    _save();
+    _schedule();
 }
 
-export function cancelAllTimers() {
-    for (const [id, entry] of ACTIVE_TIMERS) {
-        try { GLib.source_remove(id); } catch (_e) {}
-        _destroyNotification(entry);
+// Returns the notification, or null on GNOME Shell 45, whose MessageTray
+// constructors take different arguments.
+function _notify(title, body, params) {
+    try {
+        if (!_source) {
+            const source = new MessageTray.Source({ title: 'Katip Timer', iconName: 'alarm-symbolic' });
+            source.connect('destroy', () => { if (_source === source) _source = null; });
+            Main.messageTray.add(source);
+            _source = source;
+        }
+        const notification = new MessageTray.Notification({
+            source: _source, title, body, iconName: 'alarm-symbolic', isTransient: false, ...params,
+        });
+        _source.addNotification(notification);
+        return notification;
+    } catch (_e) {
+        return null;
     }
-    ACTIVE_TIMERS.clear();
-    if (_source) {
-        try { _source.destroy(); } catch (_e) {}
-        _source = null;
-    }
+}
+
+/** Called from enable(): pick up timers saved before the last disable(). */
+export function resumeTimers() {
+    for (const timer of parseSavedTimers(readJson(FILE)))
+        _add(timer, { announce: false });
+    _schedule();
+}
+
+/** Called from disable(): stop everything but keep the saved timers. */
+export function suspendTimers() {
+    if (_tickId) GLib.source_remove(_tickId);
+    _tickId = 0;
+    for (const timer of [...TIMERS.values()]) _remove(timer);
+    // Alerts for timers that already rang stay readable after unlocking.
+    if (_source && !_source.notifications.length) _source.destroy();
+    _source = null;
 }
 
 export class TimerProvider extends BaseProvider {
     get id()       { return 'timer'; }
     get label()    { return 'Timer'; }
     get priority() { return 42; } // just after calculator
+    get trigger()  { return 'timer '; }
 
     query(text) {
-        // Match the trigger on the raw text (keeping any trailing space) so the
-        // bare "timer " form is distinguishable from "timer <duration>".
-        const lead = text.replace(/^\s+/, '');
-        if (!lead.toLowerCase().startsWith(TRIGGER)) return [];
+        // Keep the trailing space: bare "timer " lists the running timers.
+        const lead = text.trimStart();
+        if (!lead.toLowerCase().startsWith(this.trigger)) return [];
 
-        const rest = lead.slice(TRIGGER.length).trim();
+        const rest = lead.slice(this.trigger.length).trim();
+        if (!rest) return this._runningTimers();
 
-        // Bare "timer " → list the currently running timers (may be empty).
-        if (!rest) return this._runningTimerResults();
-
-        const durationSecs = parseDuration(rest);
-        // Reject non-positive or out-of-range durations: GLib.timeout_add_seconds
-        // throws on values above the guint range (e.g. "timer 999999999h").
-        if (!isSchedulableDuration(durationSecs)) return [];
+        const seconds = parseDuration(rest);
+        if (!isSchedulableDuration(seconds)) return [];
 
         const labelRaw = extractLabel(rest);
         const label    = labelRaw || 'Timer';
-        const display  = formatDuration(durationSecs);
+        const display  = formatDuration(seconds);
 
         return [{
-            id:         `timer:new:${durationSecs}:${label}`,
+            id:         `timer:new:${seconds}:${label}`,
             title:      `${display} — ${label}`,
-            subtitle:   `Send notification in ${display} · Note: timer is lost if GNOME Shell restarts`,
+            subtitle:   `Notify in ${display}`,
             icon:       null,
             iconName:   'alarm-symbolic',
             badgeLabel: 'timer',
             badgeStyle: 'purple',
-            activate:   () => this._startTimer(durationSecs, label, labelRaw, display),
-            activateAlt: null,
+            activate:   () => {
+                const endUsec = GLib.get_real_time() + seconds * 1_000_000;
+                _add({ label, labelRaw, display, endUsec }, { announce: true });
+                _save();
+                _schedule();
+            },
         }];
     }
 
-    // Build a result row per running timer, soonest to ring first. Selecting one
-    // (Enter or click) cancels it and refills the search entry with its remaining
-    // time + label, ready to adjust and re-arm — the launcher has no separate
-    // edit dialog, so this is the closest "edit this timer" the UI allows.
-    _runningTimerResults() {
+    // Selecting a running timer cancels it and puts its remaining time and
+    // label back into the search box, ready to be changed and started again.
+    _runningTimers() {
         const now = GLib.get_real_time();
-        const rows = [...ACTIVE_TIMERS.values()]
-            .map(t => ({ t, secs: remainingSecs(t.endUsec, now) }))
-            .sort((a, b) => a.secs - b.secs);
-
-        return rows.map(({ t, secs }) => ({
-            id:           `timer:running:${t.id}`,
-            title:        `${t.label} — ${formatDuration(secs)} left`,
-            subtitle:     `Rings at ${t.endClock} · Enter to edit (cancels this timer)`,
-            icon:         null,
-            iconName:     'alarm-symbolic',
-            badgeLabel:   'running',
-            badgeStyle:   'purple',
-            // activate (also fired on click) cancels the timer; activateFill then
-            // drops its definition back into the search box for editing.
-            activate:     () => cancelTimer(t.id),
-            activateFill: buildEditText(secs, t.labelRaw),
-            activateAlt:  null,
-        }));
-    }
-
-    _startTimer(seconds, label, labelRaw, display) {
-        let id = 0;
-        id = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, seconds, () => {
-            const entry = ACTIVE_TIMERS.get(id);
-            ACTIVE_TIMERS.delete(id);
-            _destroyNotification(entry);        // remove the "running" notification
-            this._sendNotification(label, display);
-            return GLib.SOURCE_REMOVE;
-        });
-        const endUsec  = GLib.get_real_time() + seconds * 1_000_000;
-        const endClock = GLib.DateTime.new_now_local().add_seconds(seconds).format('%H:%M');
-        const entry = { id, label, labelRaw, display, endUsec, endClock, notification: null };
-        ACTIVE_TIMERS.set(id, entry);
-        _showRunningNotification(entry);
-    }
-
-    _sendNotification(label, display) {
-        // Prefer GNOME Shell's own notification API — it works regardless of
-        // whether notify-send (libnotify) is installed.
-        try {
-            Main.notify(`Timer: ${label}`, `${display} elapsed`);
-            return;
-        } catch (e) {
-            console.warn('[Katip] TimerProvider Main.notify failed, trying notify-send:', e.message);
-        }
-        try {
-            Gio.Subprocess.new(
-                ['notify-send',
-                 '--icon=alarm',
-                 '--urgency=normal',
-                 `Timer: ${label}`,
-                 `${display} elapsed`],
-                Gio.SubprocessFlags.NONE
-            );
-        } catch (e) {
-            console.warn('[Katip] TimerProvider notification error:', e.message);
-        }
+        return [...TIMERS.values()]
+            .sort((a, b) => a.endUsec - b.endUsec)
+            .map(t => {
+                const secs = remainingSecs(t.endUsec, now);
+                return {
+                    id:           `timer:running:${t.id}`,
+                    title:        `${t.label} — ${formatDuration(secs)} left`,
+                    subtitle:     `Rings at ${clockTime(t.endUsec)} · Enter to edit (cancels this timer)`,
+                    icon:         null,
+                    iconName:     'alarm-symbolic',
+                    badgeLabel:   'running',
+                    badgeStyle:   'purple',
+                    activate:     () => cancelTimer(t.id),
+                    activateFill: buildEditText(secs, t.labelRaw),
+                };
+            });
     }
 }

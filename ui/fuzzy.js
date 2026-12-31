@@ -3,62 +3,56 @@
 
 'use strict';
 
-/**
- * Lightweight fuzzy match utilities.
- *
- * match(needle, haystack) → boolean
- *   Returns true if all characters of needle appear in haystack in order,
- *   case-insensitively. Empty needle always matches.
- *
- * score(needle, haystack) → number
- *   Higher = better match. Used for sorting.
- *   Rewards: consecutive character runs, word boundary hits, prefix hits.
- */
-
-export function match(needle, haystack) {
-    if (!needle) return true;
-    const n = needle.toLowerCase();
-    const h = haystack.toLowerCase();
+function isSubsequence(needle, haystack) {
     let ni = 0;
-    for (let hi = 0; hi < h.length && ni < n.length; hi++) {
-        if (h[hi] === n[ni]) ni++;
+    for (let hi = 0; hi < haystack.length && ni < needle.length; hi++) {
+        if (haystack[hi] === needle[ni]) ni++;
     }
-    return ni === n.length;
+    return ni === needle.length;
 }
 
-export function score(needle, haystack) {
-    if (!needle) return 0;
-    const n = needle.toLowerCase();
-    const h = haystack.toLowerCase();
+// Lower-case and drop accents, so "cafe" finds "Café".
+function fold(text) {
+    return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
 
-    let score = 0;
-    let ni = 0;
-    let consecutive = 0;
-    let prevMatch = false;
+function splitWords(text) {
+    return fold(text).split(/[\s\-._/:()[\]]+/).filter(Boolean);
+}
 
-    for (let hi = 0; hi < h.length && ni < n.length; hi++) {
-        if (h[hi] === n[ni]) {
-            // Consecutive run bonus
-            if (prevMatch) {
-                consecutive++;
-                score += consecutive * 3;
-            } else {
-                consecutive = 0;
-            }
-            // Word boundary bonus (preceded by space, dash, dot, underscore or start)
-            if (hi === 0 || /[\s\-._/]/.test(h[hi - 1])) {
-                score += 8;
-            }
-            // Prefix bonus
-            if (hi === 0) score += 10;
-            score += 1;
-            prevMatch = true;
-            ni++;
-        } else {
-            prevMatch = false;
-        }
+function scoreWord(word, name, nameWords, extraWords) {
+    if (name === word) return 1000;
+    if (name.startsWith(word)) return 500;
+    if (nameWords.some(w => w.startsWith(word))) return 300;
+    if (name.includes(word)) return 200;
+    if (extraWords.some(w => w.startsWith(word))) return 50;
+    // Subsequence matching is only applied to the short name. Over a long
+    // description nearly any query matches as a subsequence.
+    if (word.length >= 2 && isSubsequence(word, name)) return 20;
+    return 0;
+}
+
+/**
+ * Relevance of `query` for an item; 0 means no match. Every word of the query
+ * has to match either the name or the start of a word in `extra`.
+ */
+export function matchScore(query, name, extra = '') {
+    const q = fold(query.trim());
+    if (!q) return 1;
+
+    const lowerName  = fold(name);
+    const nameWords  = splitWords(name);
+    const extraWords = splitWords(extra);
+
+    const whole = scoreWord(q, lowerName, nameWords, extraWords);
+    const words = q.split(/\s+/);
+    if (words.length === 1) return whole;
+
+    let total = 0;
+    for (const word of words) {
+        const s = scoreWord(word, lowerName, nameWords, extraWords);
+        if (!s) return whole;
+        total += s;
     }
-
-    if (ni < n.length) return 0; // didn't match all chars
-    return score;
+    return Math.max(whole, total / words.length);
 }

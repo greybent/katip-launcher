@@ -36,13 +36,19 @@ export function privateTmpDir() {
 
     if (GLib.mkdir_with_parents(path, 0o700) !== 0) return null;
 
-    // mkdir_with_parents leaves an existing directory's mode alone, so tighten
-    // it explicitly in case an earlier version (or another process) created it
-    // with looser permissions.
+    // An existing directory keeps its owner and mode. In the shared-/tmp
+    // fallback another user could have created it first, so insist on a real
+    // directory of our own; changing the mode fails if it is not ours.
     try {
-        Gio.File.new_for_path(path).set_attribute_uint32(
+        const dir = Gio.File.new_for_path(path);
+        dir.set_attribute_uint32(
             'unix::mode', 0o700, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
-    } catch (_e) {}
+        const info = dir.query_info(
+            'standard::type', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
+        if (info.get_file_type() !== Gio.FileType.DIRECTORY) return null;
+    } catch (_e) {
+        return null;
+    }
 
     _dirPath = path;
     return _dirPath;

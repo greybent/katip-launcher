@@ -6,7 +6,7 @@
 
 'use strict';
 
-const DURATION_RE = /(\d+)\s*(h(?:ours?)?|m(?:in(?:utes?)?)?|s(?:ec(?:onds?)?)?)/gi;
+const DURATION_RE = /(\d+)\s*(h(?:ours?)?|m(?:in(?:utes?)?)?|s(?:ec(?:onds?)?)?)(?![a-z])/gi;
 
 // Parse duration strings like "25m", "1h30m", "90s", "2h", "1h 30m 10s".
 // A bare number with no unit is treated as minutes. Returns total seconds
@@ -80,4 +80,18 @@ export function notificationText(label, endClock) {
         title: `Timer — ${label}`,
         body:  `Rings at ${endClock}`,
     };
+}
+
+/** Notification body once a timer is up; says so when it rang late. */
+export function elapsedText(display, endClock, lateSecs) {
+    return lateSecs > 60 ? `${display} elapsed at ${endClock}` : `${display} elapsed`;
+}
+
+/** Validate timers read back from disk. */
+export function parseSavedTimers(data) {
+    if (!Array.isArray(data)) return [];
+    return data
+        .filter(t => Number.isFinite(t?.endUsec) &&
+            ['label', 'labelRaw', 'display'].every(k => typeof t[k] === 'string'))
+        .map(({ label, labelRaw, display, endUsec }) => ({ label, labelRaw, display, endUsec }));
 }

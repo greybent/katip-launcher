@@ -3,9 +3,14 @@
 
 'use strict';
 
-import { BaseProvider } from './base.js';
-import * as fuzzy from '../ui/fuzzy.js';
+import Gio from 'gi://Gio';
 import Shell from 'gi://Shell';
+import { BaseProvider } from './base.js';
+import { launchContext, reportFailure } from './launch.js';
+import { matchScore } from '../ui/fuzzy.js';
+
+const APP_PREFIX    = 'app:';
+const ACTION_PREFIX = 'app-action:';
 
 export class AppsProvider extends BaseProvider {
     get id()       { return 'apps'; }
@@ -18,96 +23,90 @@ export class AppsProvider extends BaseProvider {
     }
 
     query(text) {
-        const apps = this._appSystem.get_installed();
+        const needle      = text.trim();
+        const withActions = needle.length >= 2 && this._settings.get_boolean('enable-app-actions');
+        const entries     = [];
 
-        let withActions = true;
-        try { withActions = this._settings.get_boolean('enable-app-actions'); } catch (_e) {}
+        // get_installed() returns Gio.DesktopAppInfo objects, not Shell.App.
+        for (const info of this._appSystem.get_installed()) {
+            if (!info.should_show()) continue;
 
-        // Collect each app together with its desktop actions so the actions can
-        // be emitted right after their parent app once the list is sorted.
-        const entries = [];
+            const name  = info.get_name();
+            const extra = [
+                info.get_generic_name(),
+                info.get_description(),
+                ...(info.get_keywords() ?? []),
+                info.get_executable()?.split('/').pop(),
+            ].filter(Boolean).join(' ');
+            const score = matchScore(needle, name, extra);
+            if (!score) continue;
 
-        for (const app of apps) {
-            const name = app.get_name() ?? '';
-            if (!name) continue;
-
-            const appInfo = app.app_info;
-            if (appInfo?.get_nodisplay()) continue;
-
-            const appId      = app.get_id() ?? '';
-            const executable = appInfo?.get_executable() ?? '';
-
-            const description = appInfo?.get_description() ?? '';
-            const keywords    = appInfo?.get_keywords()?.join(' ') ?? '';
-            const combined    = `${name} ${description} ${keywords}`;
-
-            if (text.length > 0 && !fuzzy.match(text, combined)) continue;
-
-            const appResult = {
-                id:         `app:${appId}`,
-                title:      name,
-                subtitle:   description || executable,
-                icon:       app.get_icon(),
-                iconName:   null,
-                badgeLabel: 'app',
-                badgeStyle: 'blue',
-                activate:   () => {
-                    const freshApp = this._appSystem.lookup_app(appId);
-                    if (!freshApp) {
-                        appInfo?.launch(null, null);
-                        return;
-                    }
-                    const state = freshApp.get_state();
-                    if (state === Shell.AppState.RUNNING)
-                        freshApp.activate();
-                    else
-                        freshApp.launch(0, -1, Shell.AppLaunchGpu.APP_PREF);
-                },
-            };
-
-            // Desktop actions (e.g. "New Window", "New Private Window"). Only
-            // shown when the query matches the app by name, so they appear
-            // grouped under their app rather than scattered everywhere.
-            const actionResults = (withActions && appInfo && text.length >= 2 &&
-                                   fuzzy.match(text, name))
-                ? this._buildActionResults(app, appInfo, appId, name)
-                : [];
-
-            entries.push({ appResult, actionResults });
+            entries.push({
+                name, score,
+                results: [
+                    this._appResult(info),
+                    ...(withActions && matchScore(needle, name) ? this._actionResults(info) : []),
+                ],
+            });
         }
 
-        if (text.length > 0)
-            entries.sort((a, b) =>
-                fuzzy.score(text, b.appResult.title) - fuzzy.score(text, a.appResult.title));
-
-        const results = [];
-        for (const { appResult, actionResults } of entries) {
-            results.push(appResult);
-            for (const ar of actionResults) results.push(ar);
-        }
-        return results;
+        return entries
+            .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+            .flatMap(e => e.results);
     }
 
-    _buildActionResults(app, appInfo, appId, appName) {
-        let actions = [];
-        try { actions = appInfo.list_actions() ?? []; } catch (_e) { return []; }
+    fromPin(id) {
+        if (id.startsWith(APP_PREFIX)) {
+            const info = this._lookup(id.slice(APP_PREFIX.length));
+            return info ? this._appResult(info) : null;
+        }
+        if (id.startsWith(ACTION_PREFIX)) {
+            const rest = id.slice(ACTION_PREFIX.length);
+            const info = this._lookup(rest.slice(0, rest.lastIndexOf(':')));
+            return info ? this._actionResults(info).find(r => r.id === id) ?? null : null;
+        }
+        return null;
+    }
 
-        return actions.map(actionName => ({
-            id:         `app-action:${appId}:${actionName}`,
-            title:      appInfo.get_action_name(actionName) || actionName,
-            subtitle:   `${appName} · action`,
-            // Distinct "run" glyph rather than repeating the parent app's icon —
-            // makes action rows easy to tell apart from the app they sit under.
+    _lookup(appId) {
+        return this._appSystem.lookup_app(appId)?.app_info ?? null;
+    }
+
+    _appResult(info) {
+        const appId = info.get_id();
+        return {
+            id:         `${APP_PREFIX}${appId}`,
+            title:      info.get_name(),
+            subtitle:   info.get_description() || info.get_executable() || '',
+            icon:       info.get_icon() ?? Gio.ThemedIcon.new('application-x-executable'),
+            iconName:   null,
+            badgeLabel: 'app',
+            badgeStyle: 'blue',
+            activate:   () => {
+                const app = this._appSystem.lookup_app(appId);
+                if (!app) info.launch([], launchContext());
+                else if (app.get_state() === Shell.AppState.RUNNING) app.activate();
+                else app.launch(0, -1, Shell.AppLaunchGpu.APP_PREF);
+            },
+        };
+    }
+
+    _actionResults(info) {
+        return info.list_actions().map(action => ({
+            id:         `${ACTION_PREFIX}${info.get_id()}:${action}`,
+            title:      info.get_action_name(action) || action,
+            subtitle:   `${info.get_name()} · action`,
+            // Not the app's own icon, so action rows stand apart from the app
+            // row they sit under.
             icon:       null,
             iconName:   'system-run-symbolic',
             badgeLabel: 'action',
             badgeStyle: 'blue',
             activate:   () => {
                 try {
-                    const ctx = global.create_app_launch_context?.(0, -1) ?? null;
-                    appInfo.launch_action(actionName, ctx);
+                    info.launch_action(action, launchContext());
                 } catch (e) {
-                    console.warn('[Katip] AppsProvider: action launch failed:', e.message);
+                    reportFailure(`Could not run ${info.get_name()}`, e);
                 }
             },
         }));

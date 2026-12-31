@@ -5,6 +5,7 @@
 
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
+import { VERTICAL_BOX } from './compat.js';
 
 const BADGE_COLORS = {
     blue:   { bg: '#1a73e8', fg: '#ffffff' },
@@ -48,7 +49,7 @@ export class ResultItem {
         this.actor.add_child(iconBin);
 
         const textBox = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
+            ...VERTICAL_BOX,
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
             style: 'padding: 0 8px;',
@@ -73,6 +74,15 @@ export class ResultItem {
         textBox.add_child(titleLabel);
         textBox.add_child(subtitleLabel);
         this.actor.add_child(textBox);
+
+        if (result.pinned) {
+            this.actor.add_child(new St.Icon({
+                icon_name: 'view-pin-symbolic',
+                icon_size: 14,
+                style: `${t.resultSubtitle ?? ''} margin-right: 8px;`,
+                y_align: Clutter.ActorAlign.CENTER,
+            }));
+        }
 
         if (result.badgeLabel) {
             const colors = BADGE_COLORS[result.badgeStyle] ?? BADGE_COLORS.gray;

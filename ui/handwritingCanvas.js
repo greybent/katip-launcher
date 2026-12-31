@@ -378,6 +378,7 @@ export class HandwritingCanvas {
         this._clearStrokes();
         if (this._borderBox) this._borderBox.visible = false;
         if (this.onTextRecognised) this.onTextRecognised(text);
+        this._cancelClear();
         this._clearId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CLEAR_TIMEOUT_MS, () => {
             this._clearId = null;
             this.hideOverlay();
@@ -515,7 +516,7 @@ export class HandwritingCanvas {
                 const data  = JSON.parse(new TextDecoder().decode(bytes.get_data()));
                 const text  = (data?.label || '').trim();
                 if (text) this._onRecognised(text);
-                else console.warn('[Katip] MyScript: no label in response', JSON.stringify(data));
+                else console.warn('[Katip] MyScript: nothing recognised');
             } catch (e) { console.warn('[Katip] MyScript HW failed:', e.message); }
         });
     }

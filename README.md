@@ -36,7 +36,7 @@ chmod +x install.sh uninstall.sh
 ./install.sh
 ```
 
-Log out and back in (required on Wayland for schema registration), then enable:
+Log out and back in, then enable:
 
 ```bash
 gnome-extensions enable katip-launcher@local
@@ -59,11 +59,9 @@ gnome-extensions prefs katip-launcher@local
 
 ```bash
 ./install.sh
-gnome-extensions disable katip-launcher@local
-gnome-extensions enable katip-launcher@local
 ```
 
-If the update includes a schema change (noted in the release), log out and back in instead of disabling/enabling. The install script detects this automatically and warns you.
+Then log out and back in. GNOME Shell keeps an extension's code in memory for the whole session, so disabling and enabling it does **not** load the new version.
 
 ---
 
@@ -71,6 +69,11 @@ If the update includes a schema change (noted in the release), log out and back 
 
 ### Search and launch
 Type anything to search across all categories simultaneously. Results are ranked by how often you use them — the more you launch something, the higher it appears.
+
+### Pinned favourites
+Press **Ctrl+P** on a result to pin it, and again to unpin it. Pinned results are listed first when the launcher opens, in the order you pinned them, and come first among matches while you type.
+
+Applications and their actions, files, snippets, settings panels, web searches, custom shortcuts and lock/suspend can be pinned. The footer shows `Ctrl+P` whenever the selected result can be.
 
 ### Application actions
 When you search for an app by name, its desktop actions appear right beneath it — for example **New Window** and **New Private Window** under a browser, or **New Document** under an editor. Press Enter on the action to run it directly.
@@ -83,6 +86,8 @@ Click a filter chip at the top of the launcher, or type a keyword followed by a 
 | Type this | Shows only |
 |---|---|
 | `file budget` | Files matching "budget" |
+| `recent budget` | Recently used files matching "budget" |
+| `sn address` | Text snippets matching "address" |
 | `window firefox` | Open windows matching "firefox" |
 | `win teams` | Open windows matching "teams" |
 | `app gnome` | Applications matching "gnome" |
@@ -95,7 +100,7 @@ Click a filter chip at the top of the launcher, or type a keyword followed by a 
 | `/web rust news` | Web search only |
 | `/search rust news` | Web search only |
 
-The prefix character (default `/`) is configurable in Settings → General.
+Every keyword also works with a leading `/`, for example `/file budget`; `/web` and `/search` need it. The character is configurable in Settings → General. If you create a custom shortcut with the same trigger as a keyword, plain typing uses your shortcut as well, and the `/` form still filters.
 
 A keyword filters **exclusively** — no other provider's results are mixed in. So
 `settings wifi` shows Settings panels and nothing else, and a keyword with no
@@ -106,7 +111,7 @@ Type `shell ` followed by any command:
 
 | Type this | What happens |
 |---|---|
-| `shell firefox` | Launches Firefox silently |
+| `shell firefox` | Starts Firefox directly, as an installed graphical app |
 | `shell htop` | Opens htop in your terminal |
 | `shell ls -la ~/Documents` | Runs command in terminal |
 
@@ -116,10 +121,12 @@ Type `shell ` followed by any command:
 Type any math expression directly — no trigger needed:
 
 ```
-5 * 1.19    sqrt(144)    sin(pi/2)    (100 + 50) / 3
+5 * 1.19    sqrt(144)    sin(pi/2)    (100 + 50) / 3    2^10    20% of 50
 ```
 
-Press Enter to copy the result to clipboard.
+**Enter** puts the result in the search box so you can keep calculating. **Ctrl+Enter** or **Ctrl+C** copies it.
+
+Decimal commas work too (`5 * 1,19`). Where a number is ambiguous, such as `1.234`, your system's number format decides.
 
 ### Unit conversion
 Type a conversion in plain language:
@@ -160,6 +167,14 @@ Create quick-launch triggers in Settings → Shortcuts. 18 are included by defau
 | `cal` | Google Calendar |
 | `so python list` | Stack Overflow search |
 
+### Text snippets
+Save texts you use often in Settings → Snippets. Type `sn ` and part of the name, then press Enter to copy the text to the clipboard.
+
+Snippets are stored unencrypted in your GNOME settings, so do not use them for passwords.
+
+### Recent files
+Files you opened recently appear in the results as you type; `recent ` lists only those. **Ctrl+Enter** opens the containing folder. The list is the one GNOME keeps itself, so it is empty if you turned off file history in GNOME Settings → Privacy. Toggle in Settings → Providers.
+
 ### GNOME Settings
 Type `settings ` followed by a panel name:
 
@@ -174,10 +189,12 @@ Type `timer ` followed by a duration and optional label:
 timer 25m    timer 1h30m standup    timer 90s    timer 2h deep work
 ```
 
-A desktop notification fires when the time is up.
+A desktop notification fires when the time is up. Type `timer ` on its own to list running timers; Enter on one stops it and lets you edit it.
+
+Timers survive locking the screen, logging out and restarting. GNOME switches extensions off while the screen is locked, though, so a timer that ends during that time rings when you unlock.
 
 ### Clipboard history *(optional, off by default)*
-Enable in Settings → Providers. Katip watches your clipboard in the background every 3 seconds and builds a searchable history (up to 50 entries by default, configurable).
+Enable in Settings → Providers. Katip records what you copy and builds a searchable history (up to 50 entries by default, configurable).
 
 Type `clip` or `clipboard` to filter entries. Press Enter to copy an entry back to the clipboard.
 
@@ -188,7 +205,8 @@ Type `clip` or `clipboard` to filter entries. Press Enter to copy an entry back 
 > as **plain text**, in a directory and file readable only by your user account (0700/0600).
 > Private mode masks the on-screen display only — it does **not** encrypt the stored value,
 > and it does not protect against anything that can already read your home directory.
-> If you copy passwords, either leave this provider off (it is off by default) or delete
+> Entries that a password manager marks as secret are not recorded, but not every
+> password manager does that. If you copy passwords, either leave this provider off (it is off by default) or delete
 > those entries with the Delete key afterwards.
 
 ### Process search *(optional, off by default)*
@@ -230,8 +248,10 @@ Three recognition backends are selectable in Settings → Handwriting:
 | `↑ / ↓` | Navigate results |
 | `Enter` | Open / launch |
 | `Ctrl+Enter` | Alternative action (open folder, keep terminal open, toggle clipboard private) |
+| `Ctrl+C` | Copy the result (calculator) |
+| `Ctrl+P` | Pin or unpin the selected result |
 | `Delete` | Remove clipboard entry from history |
-| `Tab` | Cycle category chips |
+| `Tab` / `Shift+Tab` | Next / previous category chip |
 | `Escape` or `Super` | Close launcher |
 
 ---

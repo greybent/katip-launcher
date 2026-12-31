@@ -8,7 +8,10 @@ import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import { VERTICAL_BOX }        from './compat.js';
+import { dedupe, limitResults, rankResults } from './ranking.js';
 import { ResultItem }          from './resultItem.js';
 import { HandwritingCanvas }  from './handwritingCanvas.js';
 
@@ -19,11 +22,13 @@ const PROXIMITY_OUT = 17;
 
 const PROVIDER_LABELS = {
     shortcuts:  'Shortcuts',
+    snippets:   'Snippets',
     command:    'Shell',
     windows:    'Windows',
     power:      'Power',
     clipboard:  'Clipboard',
     apps:       'Applications',
+    recent:     'Recent files',
     files:      'Files',
     settings:   'Settings',
     process:    'Processes',
@@ -33,16 +38,16 @@ const PROVIDER_LABELS = {
 };
 
 // Providers that should not get a category chip (and are skipped by Tab cycling).
-// They are keyword-driven (e.g. power: "shutdown", "lock") so a chip adds nothing.
-const HIDDEN_CHIP_PROVIDERS = new Set(['power']);
+// They match whole words or triggers, so a chip on its own would show nothing.
+const HIDDEN_CHIP_PROVIDERS = new Set(['power', 'shortcuts']);
 
-// Text-based provider prefixes.
-// Maps lowercase keyword → provider id.
-// The prefix character (default '/') is prepended at query time from settings.
-// Both bare words ("file x") and prefixed ("/file x") are supported.
-const TEXT_PREFIXES = {
+// Keyword → provider for "keyword rest" and "/keyword rest" (the prefix
+// character is configurable). A keyword is ignored while its provider is
+// switched off, or when the user has a shortcut with the same trigger.
+const KEYWORDS = {
     'file':       'files',
     'files':      'files',
+    'recent':     'recent',
     'window':     'windows',
     'windows':    'windows',
     'win':        'windows',
@@ -54,34 +59,16 @@ const TEXT_PREFIXES = {
     'search':     'web',
     'clip':       'clipboard',
     'clipboard':  'clipboard',
+    'sn':         'snippets',
+    'snippet':    'snippets',
+    'shell':      'command',
+    'settings':   'settings',
+    'timer':      'timer',
+    'proc':       'process',
 };
 
-// Provider IDs that require a GSettings key to be true before their
-// TEXT_PREFIXES keyword is honoured. If the key is false the keyword
-// falls through to a normal all-provider search.
-const PREFIX_REQUIRES_ENABLED = {
-    'clipboard': 'enable-clipboard',
-    'process':   'enable-process',
-};
-
-// Prefix-only keywords (only active with the prefix char, e.g. /web)
-const PREFIXED_ONLY = {};
-
-// Keywords that route to a provider but pass the FULL original text (including
-// the keyword itself) to the provider, because the provider parses its own trigger.
-//
-// Every provider with a textual trigger belongs here. Without an entry the
-// keyword is not routing at all: each provider still recognises its own trigger,
-// but so does every other provider get to run, and once the query has text the
-// ranking ignores provider priority entirely (see _applyHistory) — so a
-// frequently-used result such as the web search outranks the thing the user
-// explicitly asked for by name.
-const PASSTHROUGH_PREFIXES = {
-    'shell':    'command',   // CommandProvider  expects "shell <cmd>" intact
-    'settings': 'settings',  // SettingsProvider expects "settings <panel>"
-    'timer':    'timer',     // TimerProvider    expects "timer <duration>"
-    'proc':     'process',   // ProcessProvider  expects "proc <name>"
-};
+// Common words in app names ("Web Browser"), so these need the prefix character.
+const PREFIX_ONLY = new Set(['web', 'search']);
 
 // Maps org.gnome.desktop.interface accent-color string values to hex colors.
 // Each entry: [light-mode hex, dark-mode hex]
@@ -314,7 +301,7 @@ export const LauncherWidget = GObject.registerClass(
 
         _init(settings, providerManager, history, onPrefs) {
             super._init({
-                orientation: Clutter.Orientation.VERTICAL,
+                ...VERTICAL_BOX,
                 style_class: 'katip-launcher',
                 reactive: true,
             });
@@ -323,8 +310,10 @@ export const LauncherWidget = GObject.registerClass(
             this._providerManager = providerManager;
             this._history         = history;
             this._onPrefs         = onPrefs;
-            this._results         = [];
+            this._pool            = []; // everything found for the current query
+            this._results         = []; // the ranked part of it on display
             this._activeIndex     = 0;
+            this._userSelected    = false; // selection moved since the last query
             this._activeMode      = 'all';
             this._debounceId      = null;
             this._resultItems     = [];
@@ -526,10 +515,13 @@ export const LauncherWidget = GObject.registerClass(
 
             // ── Category chips ─────────────────────────────────────────────────────
             this._chipBox = new St.BoxLayout({
-                style_class: 'katip-chip-row',
+                ...VERTICAL_BOX,
+                style_class: 'katip-chip-box',
                 style: t.chipRow,
                 x_expand: true,
             });
+            let chipRow = new St.BoxLayout({ style_class: 'katip-chip-row' });
+            this._chipBox.add_child(chipRow);
 
             this._chips = {};
             const modes = [
@@ -562,7 +554,7 @@ export const LauncherWidget = GObject.registerClass(
                     return Clutter.EVENT_PROPAGATE;
                 });
                 this._chips[mode.id] = chip;
-                this._chipBox.add_child(chip);
+                chipRow.add_child(chip);
             }
 
             this.add_child(this._chipBox);
@@ -570,7 +562,7 @@ export const LauncherWidget = GObject.registerClass(
 
         _buildResultsBox() {
             this._resultsBox = new St.BoxLayout({
-                orientation: Clutter.Orientation.VERTICAL,
+                ...VERTICAL_BOX,
                 x_expand: true,
                 style_class: 'katip-results-box',
             });
@@ -609,12 +601,13 @@ export const LauncherWidget = GObject.registerClass(
             }
 
             this._altHintBox = new St.BoxLayout({ style: 'margin-right: 14px;', visible: false });
-            this._altHintBox.add_child(new St.Label({
+            const altKeyLabel = new St.Label({
                 text: 'Ctrl+↵',
                 style_class: 'katip-kbd-hint',
                 style: t.kbd,
                 y_align: Clutter.ActorAlign.CENTER,
-            }));
+            });
+            this._altHintBox.add_child(altKeyLabel);
             this._altHintLabel = new St.Label({
                 text: '',
                 style: `font-size: 11px; ${t.footerText}`,
@@ -622,6 +615,24 @@ export const LauncherWidget = GObject.registerClass(
             });
             this._altHintBox.add_child(this._altHintLabel);
             this._footer.add_child(this._altHintBox);
+
+            this._pinHintBox = new St.BoxLayout({ style: 'margin-right: 14px;', visible: false });
+            const pinKeyLabel = new St.Label({
+                text: 'Ctrl+P',
+                style_class: 'katip-kbd-hint',
+                style: t.kbd,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            this._pinHintLabel = new St.Label({
+                text: '',
+                style: `font-size: 11px; ${t.footerText}`,
+                y_align: Clutter.ActorAlign.CENTER,
+            });
+            this._pinHintBox.add_child(pinKeyLabel);
+            this._pinHintBox.add_child(this._pinHintLabel);
+            this._footer.add_child(this._pinHintBox);
+            this._footerKeyLabels.push(altKeyLabel, pinKeyLabel);
+            this._footerTextLabels.push(this._altHintLabel, this._pinHintLabel);
 
             this._footer.add_child(new St.Widget({ x_expand: true }));
 
@@ -683,10 +694,7 @@ export const LauncherWidget = GObject.registerClass(
         // ── Query ─────────────────────────────────────────────────────────────────────────
 
         _scheduleQuery() {
-            if (this._debounceId) {
-                GLib.source_remove(this._debounceId);
-                this._debounceId = null;
-            }
+            this._cancelScheduledQuery();
             this._debounceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, DEBOUNCE_MS, () => {
                 this._debounceId = null;
                 this._runQuery(this._entry.get_text());
@@ -694,185 +702,93 @@ export const LauncherWidget = GObject.registerClass(
             });
         }
 
-        // Parse a text prefix from the query, e.g. "file budget.pdf" or "/file budget.pdf".
-        // Returns { providerId, searchText } or null if no prefix detected.
-        // Fully wrapped in try/catch — a missing schema key must never break _runQuery.
-        _parseTextPrefix(text) {
-            if (!text) return null;
+        _cancelScheduledQuery() {
+            if (!this._debounceId) return;
+            GLib.source_remove(this._debounceId);
+            this._debounceId = null;
+        }
 
-            // Read prefix char — default '/' if key missing (schema not compiled yet).
-            // An empty string is a valid setting meaning "bare keywords only",
-            // so only a missing key falls back to the default.
-            let prefixChar = '/';
-            try {
-                const val = this._settings.get_string('text-prefix-char');
-                if (val !== null && val !== undefined) prefixChar = val;
-            } catch (_e) { /* key not in schema yet — use default */ }
+        // Keys that act on a result call this first: within the debounce
+        // interval the list still shows what matched the previous text.
+        _flushScheduledQuery() {
+            if (this._debounceId) this._runQuery(this._entry.get_text());
+        }
 
-            try {
+        // "file budget" or "/file budget" → { providerId, searchText }, or null.
+        _parseKeyword(text) {
+            const prefixChar = this._settings.get_string('text-prefix-char');
+            const prefixed   = !!prefixChar && text.startsWith(prefixChar);
+            const rest       = prefixed ? text.slice(prefixChar.length) : text;
 
-            // Try slash-prefixed form first: "/keyword rest".
-            // Skipped when the prefix char is empty — every string starts with
-            // '', which would swallow the bare-keyword form below.
-            if (prefixChar && text.startsWith(prefixChar)) {
-                const rest = text.slice(prefixChar.length);
-                const spaceIdx = rest.indexOf(' ');
-                const keyword = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
-                const providerId = TEXT_PREFIXES[keyword] ?? PREFIXED_ONLY[keyword];
-                if (keyword && providerId) {
-                    // If this provider requires being enabled, check the setting
-                    const requiredKey = PREFIX_REQUIRES_ENABLED[providerId];
-                    if (requiredKey) {
-                        try {
-                            if (!this._settings.get_boolean(requiredKey)) return null;
-                        } catch (_e) { return null; }
-                    }
-                    return {
-                        providerId,
-                        searchText:  spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1),
-                        prefixUsed:  prefixChar + keyword,
-                    };
-                }
-            }
+            const spaceIdx = rest.indexOf(' ');
+            if (spaceIdx < 0 && !prefixed) return null;
+            const keyword = (spaceIdx < 0 ? rest : rest.slice(0, spaceIdx)).toLowerCase();
 
-            // Try bare keyword form: "keyword rest" — only when followed by a space
-            const spaceIdx = text.indexOf(' ');
-            if (spaceIdx > 0) {
-                const keyword = text.slice(0, spaceIdx).toLowerCase();
+            if (!Object.hasOwn(KEYWORDS, keyword)) return null;
+            if (!prefixed && PREFIX_ONLY.has(keyword)) return null;
+            const providerId = KEYWORDS[keyword];
+            if (!this._providerManager.get(providerId)) return null;
+            if (!prefixed && this._providerManager.get('shortcuts')?.load()
+                .some(sc => sc.trigger === keyword)) return null;
 
-                // Passthrough: route to provider but keep full text intact
-                if (PASSTHROUGH_PREFIXES[keyword]) {
-                    const pid = PASSTHROUGH_PREFIXES[keyword];
-                    // Honour the provider's enable toggle, exactly as the
-                    // TEXT_PREFIXES branch below does. Routing to a disabled
-                    // provider would filter the provider list down to nothing
-                    // and show no results at all, instead of falling through to
-                    // a normal all-provider search.
-                    const requiredKey = PREFIX_REQUIRES_ENABLED[pid];
-                    if (requiredKey) {
-                        try {
-                            if (!this._settings.get_boolean(requiredKey)) return null;
-                        } catch (_e) { return null; }
-                    }
-                    return {
-                        providerId:  pid,
-                        searchText:  text,   // full text — provider parses its own trigger
-                        prefixUsed:  keyword,
-                        passthrough: true,
-                    };
-                }
-
-                if (TEXT_PREFIXES[keyword]) {
-                    const pid = TEXT_PREFIXES[keyword];
-                    // If this provider requires being enabled, check the setting
-                    const requiredKey = PREFIX_REQUIRES_ENABLED[pid];
-                    if (requiredKey) {
-                        try {
-                            if (!this._settings.get_boolean(requiredKey)) {
-                                // Provider disabled — fall through to normal search
-                                return null;
-                            }
-                        } catch (_e) { return null; }
-                    }
-                    return {
-                        providerId:  pid,
-                        searchText:  text.slice(spaceIdx + 1),
-                        prefixUsed:  keyword,
-                    };
-                }
-            }
-
-            return null;
-            } catch (_e) {
-                // Parsing error — return null so _runQuery falls back to normal behaviour
-                return null;
-            }
+            return { providerId, searchText: spaceIdx < 0 ? '' : rest.slice(spaceIdx + 1) };
         }
 
         _runQuery(text) {
-            const gen = ++this._queryGen;
-            const maxResults = this._settings.get_int('max-results');
+            this._cancelScheduledQuery();
+            this._userSelected = false;
+            const gen     = ++this._queryGen;
+            const manager = this._providerManager;
 
-            // Check for text-based prefix filter, e.g. "file budget" or "/win firefox"
-            const prefixMatch = this._parseTextPrefix(text);
-            const effectiveMode = prefixMatch ? prefixMatch.providerId : this._activeMode;
-            const effectiveText = prefixMatch ? prefixMatch.searchText  : text;
+            const keyword    = this._parseKeyword(text);
+            const mode       = keyword?.providerId ?? this._activeMode;
+            const searchText = keyword?.searchText ?? text;
+            this._updateChipForPrefix(keyword?.providerId ?? null);
 
-            // Highlight the matching chip when a prefix is detected
-            this._updateChipForPrefix(prefixMatch ? prefixMatch.providerId : null);
+            const providers = mode === 'all' ? manager.providers : [manager.get(mode)];
 
-            const providers = effectiveMode === 'all'
-                ? this._providerManager.providers
-                : this._providerManager.providers.filter(p => p.id === effectiveMode);
-
-            const syncResults = [];
+            this._searchText = searchText.trim();
+            this._pool = this._searchText
+                ? [] : manager.pinnedResults(mode === 'all' ? null : mode);
 
             for (const provider of providers) {
+                // Selected by chip or keyword, a provider's own trigger is implied.
+                const trigger = mode === 'all' ? null : provider.trigger;
+                const query   = trigger && !searchText.toLowerCase().startsWith(trigger)
+                    ? trigger + searchText : searchText;
                 try {
-                    const ret = provider.query(effectiveText);
-                    if (ret && typeof ret.then === 'function') {
-                        ret.then(results => {
-                            if (gen !== this._queryGen) return;
-                            // Guard against widget being destroyed before async result arrives
-                            if (!this.get_parent()) return;
-                            this._spliceResults(results, maxResults, effectiveText);
-                        }).catch(e => console.warn(`[Katip] async ${provider.id}:`, e.message));
-                    } else {
-                        syncResults.push(...(Array.isArray(ret) ? ret : []));
+                    const ret = manager.query(provider, query);
+                    if (typeof ret.then !== 'function') {
+                        this._pool.push(...ret);
+                        continue;
                     }
+                    ret.then(results => {
+                        if (gen !== this._queryGen || !results.length) return;
+                        this._pool.push(...results);
+                        this._render(this._userSelected);
+                    }).catch(e => console.warn(`[Katip] ${provider.id}:`, e.message));
                 } catch (e) {
-                    console.warn(`[Katip] provider ${provider.id} threw:`, e.message);
+                    console.warn(`[Katip] ${provider.id}:`, e.message);
                 }
             }
-
-            if (gen !== this._queryGen) return;
-            this._displayResults(this._applyHistory(syncResults, effectiveText).slice(0, maxResults));
+            this._render();
         }
 
-        _applyHistory(results, text) {
-            if (!this._history) return results;
-            if (!text) {
-                // Recent-first mode: sort entirely by history score, ignoring provider priority
-                let recentFirst = false;
-                try { recentFirst = this._settings.get_boolean('results-recent-first'); } catch (_e) {}
-                if (recentFirst) {
-                    return [...results].sort((a, b) =>
-                        this._history.getScore(b.id) - this._history.getScore(a.id)
-                    );
-                }
-                // Default: sort by provider priority, break ties with history score
-                return [...results].sort((a, b) => {
-                    if (a._providerPriority !== b._providerPriority)
-                        return (a._providerPriority ?? 99) - (b._providerPriority ?? 99);
-                    return this._history.getScore(b.id) - this._history.getScore(a.id);
-                });
-            }
-            return [...results].sort((a, b) => {
-                // Pinned results (e.g. a detected URL) always rank first,
-                // regardless of how often other results have been used.
-                if (!!a.forceTop !== !!b.forceTop) return a.forceTop ? -1 : 1;
-                const ha = this._history.getScore(a.id);
-                const hb = this._history.getScore(b.id);
-                return ((hb > 5 ? 1 : 0) - (ha > 5 ? 1 : 0)) || (hb - ha);
+        _render(preserveActive = false) {
+            const text   = this._searchText;
+            const max    = this._settings.get_int('max-results');
+            const ranked = rankResults(dedupe(this._pool), {
+                text,
+                getScore:    id => this._history.getScore(id),
+                recentFirst: this._settings.get_boolean('results-recent-first'),
             });
-        }
-
-        _spliceResults(newResults, maxResults, text) {
-            // Merge late-arriving async results (e.g. Files via Tracker) with the
-            // already-displayed sync results, then re-sort the whole set by
-            // provider priority so they land in their correct position instead of
-            // always appearing last. _applyHistory then applies the history
-            // tie-break while preserving that priority order (stable sort).
-            const merged = [...this._results, ...newResults].sort(
-                (a, b) => (a._providerPriority ?? 99) - (b._providerPriority ?? 99)
-            );
-            this._displayResults(this._applyHistory(merged, text).slice(0, maxResults), true);
+            this._displayResults(text ? limitResults(ranked, max) : ranked.slice(0, max), preserveActive);
         }
 
         // ── Display ───────────────────────────────────────────────────────────────────────
 
         _displayResults(results, preserveActive = false) {
-            // When async results splice in, keep the user's current selection
+            // When late results arrive, keep a selection the user has made
             // instead of snapping back to the top.
             const prevActiveId = preserveActive
                 ? this._results[this._activeIndex]?.id
@@ -892,17 +808,14 @@ export const LauncherWidget = GObject.registerClass(
 
             const t           = this._t;
             const showHeaders = this._settings.get_boolean('show-section-headers');
-            let lastPriority  = null;
+            let lastGroup     = null;
 
             for (let i = 0; i < results.length; i++) {
-                const result   = results[i];
-                const priority = result._providerPriority ?? 99;
+                const result = results[i];
+                const group  = result.pinned ? 'pinned' : result._providerId;
 
-                if (showHeaders && priority !== lastPriority) {
-                    // Match by _customPriority if set, otherwise by default priority
-                    const providerId = this._providerManager.providers
-                        .find(p => (p._customPriority ?? p.priority) === priority)?.id ?? '';
-                    const label = (PROVIDER_LABELS[providerId] ?? providerId).toUpperCase();
+                if (showHeaders && group !== lastGroup) {
+                    const label = (result.pinned ? 'Pinned' : PROVIDER_LABELS[group] ?? group).toUpperCase();
 
                     const headerRow = new St.BoxLayout({
                         style_class: 'katip-section-header',
@@ -923,7 +836,7 @@ export const LauncherWidget = GObject.registerClass(
                     });
                     headerRow.add_child(line);
                     this._resultsBox.add_child(headerRow);
-                    lastPriority = priority;
+                    lastGroup = group;
                 }
 
                 const item = new ResultItem(result, i === this._activeIndex, t);
@@ -938,38 +851,14 @@ export const LauncherWidget = GObject.registerClass(
                         px === this._pointerOnDisplay[0] &&
                         py === this._pointerOnDisplay[1])
                         return Clutter.EVENT_PROPAGATE;
-                    this._setActiveIndex(i);
+                    this._select(i);
                     return Clutter.EVENT_PROPAGATE;
                 });
                 item.actor.connect('button-press-event', (_a, event) => {
-                    const ctrl = (event.get_state() & Clutter.ModifierType.CONTROL_MASK) !== 0;
-                    if (event.get_button() === 2 || ctrl) {
-                        if (result.activateAlt) {
-                            result.activateAlt();
-                            if (result.activateAltKeepOpen) {
-                                this._runQuery(this._entry.get_text());
-                                return Clutter.EVENT_STOP;
-                            }
-                        }
-                    } else if (result.activateFill !== undefined) {
-                        // Fill search entry with result (e.g. calculator chaining)
-                        this._history?.record(result.id);
-                        result.activate?.();
-                        this._entry.set_text(result.activateFill);
-                        if (this._debounceId) {
-                            GLib.source_remove(this._debounceId);
-                            this._debounceId = null;
-                        }
-                        this._runQuery(result.activateFill);
-                        return Clutter.EVENT_STOP;
-                    } else {
-                        this._activateResult(result);
-                        if (result.activateKeepOpen) {
-                            this._runQuery(this._entry.get_text());
-                            return Clutter.EVENT_STOP;
-                        }
-                    }
-                    this._closeAfterActivation();
+                    const button = event.get_button();
+                    const ctrl   = (event.get_state() & Clutter.ModifierType.CONTROL_MASK) !== 0;
+                    if (button === 1 || button === 2)
+                        this._activate(result, ctrl || button === 2);
                     return Clutter.EVENT_STOP;
                 });
                 this._resultItems.push(item);
@@ -982,6 +871,12 @@ export const LauncherWidget = GObject.registerClass(
             this._pointerOnDisplay = global.get_pointer();
 
             this._updateAltHint();
+        }
+
+        // Selection made by the user, as opposed to the default top result
+        _select(idx) {
+            this._userSelected = true;
+            this._setActiveIndex(idx);
         }
 
         _setActiveIndex(idx) {
@@ -1005,47 +900,52 @@ export const LauncherWidget = GObject.registerClass(
             } else {
                 this._altHintBox.visible = false;
             }
+
+            this._pinHintBox.visible = !!result && this._providerManager.canPin(result);
+            this._pinHintLabel.set_text(result?.pinned ? ' unpin' : ' pin');
         }
 
-        _activateResult(result) {
-            this._history?.record(result.id);
-            result.activate?.();
-        }
-
-        // Activate the currently selected result. Shared by the keyboard
-        // 'key-press-event' path (Shell ≤50) and the 'activate' path (Shell 51),
-        // since GNOME 51 no longer delivers Enter to key-press-event handlers.
-        _activateSelection(ctrl) {
-            const result = this._results[this._activeIndex];
-            if (!result) return;
-            if (ctrl && result.activateAlt) {
-                result.activateAlt();
-                if (result.activateAltKeepOpen) {
-                    // Refresh results in place instead of closing
-                    this._runQuery(this._entry.get_text());
-                    return;
+        // Run a result's action. `alt` is Ctrl+Enter, Ctrl+click or middle click.
+        _activate(result, alt) {
+            if (alt && !result.activateAlt) return;
+            try {
+                if (alt) {
+                    result.activateAlt();
+                } else {
+                    this._history.record(result.id);
+                    result.activate();
                 }
-            } else if (!ctrl && result.activateFill !== undefined) {
-                // Fill search entry with result (e.g. calculator chaining)
-                this._history?.record(result.id);
-                result.activate?.();
-                this._entry.set_text(result.activateFill);
-                if (this._debounceId) {
-                    GLib.source_remove(this._debounceId);
-                    this._debounceId = null;
-                }
-                this._runQuery(result.activateFill);
-                return;
-            } else {
-                this._activateResult(result);
-                if (result.activateKeepOpen) {
-                    // Keep the launcher open and re-render (e.g. a power
-                    // action arming its Enter-to-confirm step).
-                    this._runQuery(this._entry.get_text());
-                    return;
-                }
+            } catch (e) {
+                console.error(`[Katip] ${result.id}:`, e);
+                Main.notifyError(`Katip: ${result.title}`, e.message);
             }
-            this._closeAfterActivation();
+
+            if (!alt && result.activateFill !== undefined) {
+                // Continue from the result, e.g. a chained calculation
+                this._entry.set_text(result.activateFill);
+                this._entry.clutter_text.set_cursor_position(-1);
+                this._runQuery(result.activateFill);
+            } else if (alt ? result.activateAltKeepOpen : result.activateKeepOpen) {
+                this._runQuery(this._entry.get_text());
+            } else {
+                this._closeAfterActivation();
+            }
+        }
+
+        _activateSelection(alt) {
+            this._flushScheduledQuery();
+            const result = this._results[this._activeIndex];
+            if (result) this._activate(result, alt);
+        }
+
+        _togglePin() {
+            this._flushScheduledQuery();
+            const result = this._results[this._activeIndex];
+            if (!result || !this._providerManager.canPin(result)) return;
+            this._providerManager.togglePin(result);
+            this._runQuery(this._entry.get_text());
+            const idx = this._results.findIndex(r => r.id === result.id);
+            if (idx >= 0) this._select(idx);
         }
 
         // 'activate' fires on Enter across Shell 45–51. On Shell ≤50 the
@@ -1056,10 +956,17 @@ export const LauncherWidget = GObject.registerClass(
             if (this._lastEnterTime && now - this._lastEnterTime < 200000) // 200 ms
                 return;
             const event = Clutter.get_current_event();
+            if (event && this._isRepeat(event)) return;
             const ctrl = event
                 ? (event.get_state() & Clutter.ModifierType.CONTROL_MASK) !== 0
                 : false;
             this._activateSelection(ctrl);
+        }
+
+        // Holding Enter must not count as the second press that confirms a
+        // shutdown.
+        _isRepeat(event) {
+            return (event.get_flags() & Clutter.EventFlags.FLAG_REPEATED) !== 0;
         }
 
         _closeAfterActivation() {
@@ -1079,12 +986,19 @@ export const LauncherWidget = GObject.registerClass(
 
             // Ctrl+C — copy result for providers that support it (e.g. calculator)
             if (ctrl && sym === Clutter.KEY_c) {
+                this._flushScheduledQuery();
                 const result = this._results[this._activeIndex];
-                if (result?.activateCopy) {
+                // A selection in the search box is what the user means to copy
+                if (result?.activateCopy && !this._entry.clutter_text.get_selection()) {
                     result.activateCopy();
                     return Clutter.EVENT_STOP;
                 }
                 return Clutter.EVENT_PROPAGATE;
+            }
+
+            if (ctrl && sym === Clutter.KEY_p) {
+                this._togglePin();
+                return Clutter.EVENT_STOP;
             }
 
             switch (sym) {
@@ -1095,18 +1009,28 @@ export const LauncherWidget = GObject.registerClass(
                 return Clutter.EVENT_STOP;
 
             case Clutter.KEY_Delete: {
-                const delResult = this._results[this._activeIndex];
-                if (delResult?.activateDel) {
-                    delResult.activateDel();
-                    this._runQuery(this._entry.get_text());
-                }
+                // With text to the right of the cursor (or selected), Delete
+                // edits the search text as usual.
+                const input = this._entry.clutter_text;
+                const pos   = input.get_cursor_position();
+                const atEnd = pos === -1 || pos === input.get_text().length;
+                if (!atEnd || input.get_selection()) return Clutter.EVENT_PROPAGATE;
+                this._flushScheduledQuery();
+                const result = this._results[this._activeIndex];
+                if (!result?.activateDel) return Clutter.EVENT_PROPAGATE;
+                const idx = this._activeIndex;
+                result.activateDel();
+                this._runQuery(this._entry.get_text());
+                this._select(Math.min(idx, this._results.length - 1));
                 return Clutter.EVENT_STOP;
             }
             case Clutter.KEY_Up:
-                this._setActiveIndex(this._activeIndex - 1);
+                this._flushScheduledQuery();
+                this._select(this._activeIndex - 1);
                 return Clutter.EVENT_STOP;
             case Clutter.KEY_Down:
-                this._setActiveIndex(this._activeIndex + 1);
+                this._flushScheduledQuery();
+                this._select(this._activeIndex + 1);
                 return Clutter.EVENT_STOP;
             case Clutter.KEY_Return:
             case Clutter.KEY_KP_Enter:
@@ -1114,37 +1038,62 @@ export const LauncherWidget = GObject.registerClass(
                 // so the 'activate' handler doesn't re-activate the same press.
                 // On Shell 51 this case never runs — 'activate' handles Enter.
                 this._lastEnterTime = GLib.get_monotonic_time();
-                this._activateSelection(ctrl);
+                if (!this._isRepeat(event)) this._activateSelection(ctrl);
                 return Clutter.EVENT_STOP;
             case Clutter.KEY_Tab:
-                this._cycleMode();
+                this._cycleMode(1);
+                return Clutter.EVENT_STOP;
+            case Clutter.KEY_ISO_Left_Tab:
+                this._cycleMode(-1);
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
         }
 
-        _cycleMode() {
+        _cycleMode(step) {
             const ids = ['all', ...this._providerManager.providers
                 .filter(p => !HIDDEN_CHIP_PROVIDERS.has(p.id))
                 .map(p => p.id)];
             const cur = ids.indexOf(this._activeMode);
-            this._setMode(ids[(cur + 1) % ids.length]);
+            this._setMode(ids[(cur + step + ids.length) % ids.length]);
         }
 
         getHwCanvas() {
             return this._hwCanvas ?? null;
         }
 
+        // Break the chips into as many rows as the launcher width needs, rather
+        // than have them cut short. Sizes are only known once on the stage.
+        _wrapChips() {
+            const chips = Object.values(this._chips);
+            const first = this._chipBox.get_first_child();
+            const gap   = first.get_theme_node().get_length('spacing');
+            const frame = this.get_theme_node();
+            const avail = this.width - this._chipBox.get_theme_node().get_horizontal_padding()
+                - frame.get_border_width(St.Side.LEFT) - frame.get_border_width(St.Side.RIGHT);
+
+            let row = first, used = 0;
+            for (const chip of chips) {
+                const [, width] = chip.get_preferred_width(-1);
+                if (used > 0 && used + gap + width > avail) {
+                    row = new St.BoxLayout({ style_class: 'katip-chip-row' });
+                    this._chipBox.add_child(row);
+                    used = 0;
+                }
+                used += (used > 0 ? gap : 0) + width;
+                if (row !== first) {
+                    first.remove_child(chip);
+                    row.add_child(chip);
+                }
+            }
+        }
+
         grabFocus(savedText = '') {
+            this._wrapChips();
             global.stage.set_key_focus(this._entry);
             this._entry.grab_key_focus();
             this._connectSystemThemeSignals();
             this._connectStylusDetection();
-            // Reposition hw canvas overlay over the search row
-            GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
-                this._hwCanvas?.reposition();
-                return GLib.SOURCE_REMOVE;
-            });
             if (savedText) {
                 this._entry.set_text(savedText);
                 this._entry.clutter_text.set_cursor_position(savedText.length);
@@ -1232,10 +1181,8 @@ export const LauncherWidget = GObject.registerClass(
         }
 
         destroy() {
-            if (this._debounceId) {
-                GLib.source_remove(this._debounceId);
-                this._debounceId = null;
-            }
+            this._cancelScheduledQuery();
+            this._queryGen++; // drop results still on their way
             this._disconnectStylusDetection();
             this._disconnectSystemThemeSignals();
             this._hwCanvas?.destroy();

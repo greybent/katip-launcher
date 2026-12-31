@@ -53,6 +53,11 @@
       <default>true</default>
       <summary>Show files in results</summary>
     </key>
+    <key name="enable-recent-files" type="b">
+      <default>true</default>
+      <summary>Show recently used files in results</summary>
+    </key>
+
     <key name="enable-process" type="b">
       <default>false</default>
       <summary>Enable process search provider (disabled by default, trigger: proc)</summary>
@@ -70,6 +75,16 @@
       <default>['~']</default>
       <summary>Paths to search for files</summary>
     </key>
+    <key name="snippets" type="s">
+      <default>'[]'</default>
+      <summary>Text snippets — JSON array of {name, text} objects</summary>
+    </key>
+
+    <key name="pinned-results" type="s">
+      <default>'[]'</default>
+      <summary>Pinned results — JSON array of {provider, id} objects</summary>
+    </key>
+
     <!-- Custom themes — JSON array of {name, base, overrides} objects -->
     <key name="custom-themes" type="s">
       <default>'[]'</default>

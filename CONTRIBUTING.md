@@ -24,19 +24,19 @@ chmod +x install.sh uninstall.sh
 gnome-extensions enable katip-launcher@local
 ```
 
-After code changes (no schema change):
+After any change, run `./install.sh` and log out and back in. Disabling and
+enabling the extension is not enough: GNOME Shell caches the modules for the
+whole session.
+
+## Tests
+
 ```bash
-./install.sh
-gnome-extensions disable katip-launcher@local
-gnome-extensions enable katip-launcher@local
+node tests/run.mjs
 ```
 
-After schema changes:
-```bash
-./install.sh
-# log out and back in
-gnome-extensions enable katip-launcher@local
-```
+This covers the modules without GNOME imports: matching, ranking, calculator,
+units, terminal arguments, file queries and timer parsing. Keep logic in such
+modules where possible.
 
 ## Code style
 
@@ -54,7 +54,8 @@ gnome-extensions enable katip-launcher@local
 2. Implement `get id()`, `get label()`, `get priority()`, `query(text)`
 3. Register in `providerManager.js` REGISTRY array
 4. If optional: add `<key>` to schema, `SwitchRow` to prefs Providers page
-5. If it has a text trigger keyword: add to `TEXT_PREFIXES` in `ui/launcher.js`
+5. If it has a keyword: add it to `KEYWORDS` in `ui/launcher.js`. If the provider only answers to that keyword, also return it, with a trailing space, from `get trigger()`
+6. If its results can be pinned: implement `fromPin(id)`, which rebuilds a result from its id
 
 Result object shape:
 ```js

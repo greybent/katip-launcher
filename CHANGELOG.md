@@ -1,6 +1,33 @@
 # Changelog
 
-## v90 (current)
+## v91
+
+New features, support for GNOME 45–47, and a full review of bugs and security.
+
+- **Feature:** recent files. Files you opened recently appear in the results; `recent ` lists only those
+- **Feature:** text snippets. Save texts in Settings → Snippets, find them with `sn `, and Enter copies them
+- **Feature:** pinned favourites. Ctrl+P pins or unpins a result; pinned results come first
+- **Feature:** every keyword also works in the `/keyword` form, and Shift+Tab cycles the chips backwards. Chips wrap to a second row instead of being cut short
+- **Fix:** the launcher could not open on GNOME 45–47. It used `St.BoxLayout.orientation`, which only exists since GNOME 48
+- **Fix:** pressing Enter quickly after typing could run the result of the *previous* text
+- **Fix:** holding Enter could confirm a shutdown or restart. Only a separate second press does now
+- **Fix:** running timers were lost whenever the screen locked. They are now saved, and one that ends while the screen is locked rings on unlock
+- **Fix:** hidden applications were listed, and searching by keyword and application actions had no effect, because of a wrong app-info lookup
+- **Fix:** many matches in one category could push files and web search out of the list entirely
+- **Fix:** Delete edits the search text unless the cursor is at the end, instead of always removing the clipboard entry
+- **Fix:** an error in one result's action no longer leaves the launcher stuck open
+- **Fix:** calculator: `-2^2` is −4, and `.5+1`, `2 pi`, `20% of 50` and decimal commas work. Conversions to metres work (`100 km to m`)
+- **Fix:** `shell` commands with arguments failed in Alacritty and some other terminals
+- **Fix:** settings window: adding or removing a custom theme reset the active theme to Dark; names and URLs containing `&` or `<` were not shown; removing a row while editing another one saved over the wrong entry; search URLs without `{query}` were accepted; a plain letter could be set as the global shortcut
+- **Security:** clipboard texts no longer end up in the usage history, where they stayed readable after being deleted. Existing ones are removed on start
+- **Security:** entries that password managers mark as secret are not recorded in the clipboard history
+- **Security:** the temporary directory for handwriting is only used if it belongs to you and is private
+- **Change:** `web …` and `search …` filter only as `/web` and `/search`, as documented. Typing `web browser` used to hide matching applications
+- **Change:** the clipboard is recorded when it changes instead of being polled every 3 seconds
+- **Change:** `install.sh` no longer needs `rsync`, keeps the installed version if something fails, and always asks for a new login. Disabling and enabling never loaded new code
+- **Change:** unit tests for the pure modules: `node tests/run.mjs`
+
+## v90
 
 - **Feature:** a running timer now shows a persistent GNOME notification while it counts down. Starting a timer posts a notification (`Timer — ‹label›` / `Rings at HH:MM`) that stays in the notification list with a **Cancel** button; it is removed when the timer fires (replaced by the elapsed alert) or is cancelled from the notification, from the launcher, or on extension disable. Uses the GNOME Shell 46+ `MessageTray` API, wrapped so older shells (45) simply skip the persistent notification and keep the previous behaviour
 - **Fix:** an out-of-range duration such as `timer 999999999h` parsed to a value beyond GLib's `guint`, so `GLib.timeout_add_seconds` threw and — because the result's activation is not wrapped in try/catch — the timer silently failed to start and the launcher was left open. Durations are now bounded (max one year) and over-range input is treated as invalid, so no such row is offered

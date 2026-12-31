@@ -3,55 +3,44 @@
 
 'use strict';
 
-import { BaseProvider } from './base.js';
-import * as fuzzy from '../ui/fuzzy.js';
-import Shell from 'gi://Shell';
 import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import { BaseProvider } from './base.js';
+import { matchScore } from '../ui/fuzzy.js';
 
 export class WindowsProvider extends BaseProvider {
-    get id() { return 'windows'; }
-    get label() { return 'Windows'; }
+    get id()       { return 'windows'; }
+    get label()    { return 'Windows'; }
     get priority() { return 10; }
 
     query(text) {
-        const results = [];
+        const needle  = text.trim();
         const tracker = Shell.WindowTracker.get_default();
-        const actors = global.get_window_actors();
 
-        for (const actor of actors) {
-            const win = actor.get_meta_window();
-
-            if (!win) continue;
-            if (win.is_skip_taskbar()) continue;
-            if (win.get_window_type() !== Meta.WindowType.NORMAL) continue;
-
-            const title = win.get_title() ?? '';
-            const appName = win.get_wm_class() ?? '';
-            const combined = `${title} ${appName}`;
-
-            if (text.length > 0 && !fuzzy.match(text, combined)) continue;
-
-            const app = tracker.get_window_app(win);
-            const icon = app?.get_icon() ?? null;
-            const iconName = icon ? null : 'window-symbolic';
-            const workspace = win.get_workspace()?.index() ?? 0;
-
-            results.push({
-                id: `window:${win.get_stable_sequence()}`,
-                title,
-                subtitle: `${appName} · workspace ${workspace + 1}`,
-                icon,
-                iconName,
+        // The tab list is ordered by most recent use and already leaves out
+        // windows that ask to be skipped.
+        return global.display.get_tab_list(Meta.TabList.NORMAL, null)
+            .map(win => {
+                const app     = tracker.get_window_app(win);
+                const title   = win.get_title() ?? '';
+                const appName = app?.get_name() ?? win.get_wm_class() ?? '';
+                const score   = Math.max(
+                    matchScore(needle, appName, `${title} ${win.get_wm_class() ?? ''}`),
+                    title.toLowerCase().includes(needle.toLowerCase()) ? 100 : 0);
+                return { win, app, title, appName, score };
+            })
+            .filter(e => e.score > 0)
+            .sort((a, b) => b.score - a.score)
+            .map(({ win, app, title, appName }) => ({
+                id:         `window:${win.get_stable_sequence()}`,
+                title:      title || appName,
+                subtitle:   `${appName} · workspace ${(win.get_workspace()?.index() ?? 0) + 1}`,
+                icon:       app?.get_icon() ?? null,
+                iconName:   'window-symbolic',
                 badgeLabel: 'window',
                 badgeStyle: 'teal',
-                activate: () => {
-                    win.activate(global.get_current_time());
-                    const ws = win.get_workspace();
-                    if (ws) ws.activate(global.get_current_time());
-                },
-            });
-        }
-
-        return results;
+                activate:   () => Main.activateWindow(win),
+            }));
     }
 }

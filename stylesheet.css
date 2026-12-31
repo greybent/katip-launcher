@@ -34,8 +34,12 @@
 
 /* ── Mode chips ──────────────────────────────────────────────────────────── */
 
-.katip-chip-row {
+.katip-chip-box {
     padding: 6px 14px;
+    spacing: 6px;
+}
+
+.katip-chip-row {
     spacing: 6px;
 }
 

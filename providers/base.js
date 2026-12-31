@@ -53,6 +53,24 @@ export class BaseProvider {
     }
 
     /**
+     * Leading keyword including its trailing space ('timer '), or null for
+     * providers that search plain text. When such a provider is selected by
+     * its chip, the launcher adds the trigger so the user need not type it.
+     */
+    get trigger() {
+        return null;
+    }
+
+    /**
+     * Rebuild a result from its id, for pinned entries. Return null when the
+     * id cannot be rebuilt later (open windows, processes, timers, …), which
+     * also makes the result unpinnable.
+     */
+    fromPin(_id) {
+        return null;
+    }
+
+    /**
      * Query the provider.
      * @param {string} text — the current search string
      * @returns {Result[]|Promise<Result[]>}

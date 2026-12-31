@@ -5,14 +5,14 @@
 
 import { BaseProvider } from './base.js';
 import Gio from 'gi://Gio';
+import { launchUri, reportFailure } from './launch.js';
 import { makeTmpPath, pruneStale } from '../secureTmp.js';
-
-const TRIGGER = 'proc ';
 
 export class ProcessProvider extends BaseProvider {
     get id()       { return 'process'; }
     get label()    { return 'Processes'; }
     get priority() { return 35; } // after files, before calculator
+    get trigger()  { return 'proc '; }
 
     // Runs `ps` without blocking the compositor. GNOME Shell is single
     // threaded, so a synchronous spawn here would freeze the whole desktop
@@ -41,10 +41,10 @@ export class ProcessProvider extends BaseProvider {
     }
 
     async query(text) {
-        const trimmed = text.trim();
-        if (!trimmed.toLowerCase().startsWith(TRIGGER)) return [];
+        const lead = text.trimStart().toLowerCase();
+        if (!lead.startsWith(this.trigger)) return [];
 
-        const needle = trimmed.slice(TRIGGER.length).trim().toLowerCase();
+        const needle = lead.slice(this.trigger.length).trim();
         if (!needle) return [];
 
         // "pid=,args=" gives exactly two fields with args last, so a process
@@ -79,12 +79,12 @@ export class ProcessProvider extends BaseProvider {
             results.push({
                 id:               `process:${pid}`,
                 title:            `${comm} (${pid})`,
-                subtitle:         preview,
+                subtitle:         `${preview} · Enter to end process`,
                 icon:             null,
                 iconName:         'system-run-symbolic',
                 badgeLabel:       'proc',
                 badgeStyle:       'amber',
-                activate:         () => this._killProcess(pid, comm),
+                activate:         () => this._killProcess(pid),
                 activateAlt:      () => this._showDetails(pid),
                 activateAltLabel: 'Show details',
             });
@@ -94,12 +94,12 @@ export class ProcessProvider extends BaseProvider {
         return results;
     }
 
-    _killProcess(pid, _comm) {
+    _killProcess(pid) {
         try {
             if (!/^\d+$/.test(pid)) return; // safety guard
             Gio.Subprocess.new(['kill', pid], Gio.SubprocessFlags.NONE);
         } catch (e) {
-            console.warn('[Katip] ProcessProvider kill error:', e.message);
+            reportFailure(`Could not end process ${pid}`, e);
         }
     }
 
@@ -135,7 +135,7 @@ export class ProcessProvider extends BaseProvider {
             // Handed to an external viewer, so it cannot be deleted here —
             // pruneStale() above clears it on a later run, and the runtime dir
             // is wiped at logout.
-            Gio.AppInfo.launch_default_for_uri(`file://${tmpPath}`, null);
+            launchUri(Gio.File.new_for_path(tmpPath).get_uri());
         } catch (e) {
             console.warn('[Katip] ProcessProvider show details error:', e.message);
         }
