@@ -12,11 +12,15 @@ A fast, keyboard-driven launcher for GNOME Shell 45+ — search apps, files, win
 
 ## Preview
 
-<video src="https://github.com/user-attachments/assets/2a33a257-6562-45c7-ac50-aa41f3a984ef" controls width="100%"></video>
+<!-- Keep each video link alone on its line. GitHub only creates a playable link for it that way, not inside a <video> tag. -->
 
-<video src="https://github.com/user-attachments/assets/95e8be5b-f0da-48f1-81d0-742e4f101206" controls width="100%"></video>
+https://github.com/user-attachments/assets/2a33a257-6562-45c7-ac50-aa41f3a984ef
 
-<video src="https://github.com/user-attachments/assets/5f3321f6-2d6a-4567-9a86-4b46cf9bbdd1" controls width="100%"></video>
+https://github.com/user-attachments/assets/95e8be5b-f0da-48f1-81d0-742e4f101206
+
+https://github.com/user-attachments/assets/5f3321f6-2d6a-4567-9a86-4b46cf9bbdd1
+
+If a video does not play, reload the page or download it: [1](https://github.com/greybent/katip-launcher/releases/download/v76/katip-launcher-showcase-01.mp4) · [2](https://github.com/greybent/katip-launcher/releases/download/v76/katip-launcher-showcase-02.mp4) · [3](https://github.com/greybent/katip-launcher/releases/download/v76/katip-launcher-showcase-03.mp4)
 
 ---
 
