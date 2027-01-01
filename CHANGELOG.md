@@ -1,5 +1,10 @@
 # Changelog
 
+## v92
+
+- **Fix:** the category chips fit on one line again. Since v91 they wrapped to a second row at the default width; they now get tighter spacing and, where needed, shorter names
+- **Fix:** `VERSION.md` was empty in v91
+
 ## v91
 
 New features, support for GNOME 45–47, and a full review of bugs and security.

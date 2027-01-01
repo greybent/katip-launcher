@@ -49,6 +49,14 @@
     font-size: 12px;
 }
 
+.katip-chip-row.compact {
+    spacing: 5px;
+}
+
+.katip-chip-row.compact .katip-chip {
+    padding: 3px 8px;
+}
+
 /* ── Results list ────────────────────────────────────────────────────────── */
 
 .katip-results-box {

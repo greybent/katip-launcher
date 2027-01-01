@@ -70,6 +70,9 @@ const KEYWORDS = {
 // Common words in app names ("Web Browser"), so these need the prefix character.
 const PREFIX_ONLY = new Set(['web', 'search']);
 
+// Used when the full names do not fit on one line.
+const SHORT_CHIP_LABELS = { calculator: 'Calc', clipboard: 'Clip', process: 'Proc' };
+
 // Maps org.gnome.desktop.interface accent-color string values to hex colors.
 // Each entry: [light-mode hex, dark-mode hex]
 const ACCENT_COLORS = {
@@ -134,10 +137,10 @@ function buildSystemTheme(desktopSettings) {
     const hover    = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
     const iconBg   = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)';
 
-    const chipBase   = `color: ${textMid}; background-color: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'}; border: 1px solid ${borderLo}; border-radius: 20px; padding: 3px 10px; font-size: 12px;`;
-    const chipHover  = `color: ${text}; background-color: ${isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.09)'}; border: 1px solid ${border}; border-radius: 20px; padding: 3px 10px; font-size: 12px;`;
-    const chipActive = `color: ${accent}; background-color: rgba(${accentRgb},0.14); border: 1px solid rgba(${accentRgb},0.38); border-radius: 20px; padding: 3px 10px; font-size: 12px;`;
-    const chipActiveHover = `color: ${accent}; background-color: rgba(${accentRgb},0.22); border: 1px solid rgba(${accentRgb},0.52); border-radius: 20px; padding: 3px 10px; font-size: 12px;`;
+    const chipBase   = `color: ${textMid}; background-color: ${isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)'}; border: 1px solid ${borderLo}; border-radius: 20px; font-size: 12px;`;
+    const chipHover  = `color: ${text}; background-color: ${isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.09)'}; border: 1px solid ${border}; border-radius: 20px; font-size: 12px;`;
+    const chipActive = `color: ${accent}; background-color: rgba(${accentRgb},0.14); border: 1px solid rgba(${accentRgb},0.38); border-radius: 20px; font-size: 12px;`;
+    const chipActiveHover = `color: ${accent}; background-color: rgba(${accentRgb},0.22); border: 1px solid rgba(${accentRgb},0.52); border-radius: 20px; font-size: 12px;`;
 
     return {
         launcher:         `background-color: ${bg}; border: 1px solid ${border}; border-radius: 12px;`,
@@ -180,10 +183,10 @@ const THEMES = {
         searchRow:          'border-bottom: 1px solid rgba(255,255,255,0.08);',
         searchEntry:        'color: #cdd6f4; caret-color: #89b4fa;',
         chipRow:            'border-bottom: 1px solid rgba(255,255,255,0.08); background-color: rgba(0,0,0,0.15);',
-        chip:               'color: rgba(205,214,244,0.6); background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipHover:          'color: #cdd6f4; background-color: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.18); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActive:         'color: #89b4fa; background-color: rgba(137,180,250,0.15); border: 1px solid rgba(137,180,250,0.4); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActiveHover:    'color: #a8c8ff; background-color: rgba(137,180,250,0.22); border: 1px solid rgba(137,180,250,0.55); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
+        chip:               'color: rgba(205,214,244,0.6); background-color: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 20px; font-size: 12px;',
+        chipHover:          'color: #cdd6f4; background-color: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.18); border-radius: 20px; font-size: 12px;',
+        chipActive:         'color: #89b4fa; background-color: rgba(137,180,250,0.15); border: 1px solid rgba(137,180,250,0.4); border-radius: 20px; font-size: 12px;',
+        chipActiveHover:    'color: #a8c8ff; background-color: rgba(137,180,250,0.22); border: 1px solid rgba(137,180,250,0.55); border-radius: 20px; font-size: 12px;',
         sectionLabel:       'color: rgba(205,214,244,0.35);',
         sectionLine:        'background-color: rgba(255,255,255,0.07);',
         resultHover:        'background-color: rgba(255,255,255,0.06);',
@@ -204,10 +207,10 @@ const THEMES = {
         searchRow:          'border-bottom: 1px solid rgba(255,220,180,0.07);',
         searchEntry:        'color: #d4cfc8; caret-color: #c8a96e;',
         chipRow:            'border-bottom: 1px solid rgba(255,220,180,0.07); background-color: rgba(0,0,0,0.18);',
-        chip:               'color: rgba(212,207,200,0.5); background-color: rgba(255,220,180,0.04); border: 1px solid rgba(255,220,180,0.10); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipHover:          'color: #d4cfc8; background-color: rgba(255,220,180,0.09); border: 1px solid rgba(255,220,180,0.18); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActive:         'color: #c8a96e; background-color: rgba(200,169,110,0.14); border: 1px solid rgba(200,169,110,0.35); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActiveHover:    'color: #dfc080; background-color: rgba(200,169,110,0.22); border: 1px solid rgba(200,169,110,0.50); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
+        chip:               'color: rgba(212,207,200,0.5); background-color: rgba(255,220,180,0.04); border: 1px solid rgba(255,220,180,0.10); border-radius: 20px; font-size: 12px;',
+        chipHover:          'color: #d4cfc8; background-color: rgba(255,220,180,0.09); border: 1px solid rgba(255,220,180,0.18); border-radius: 20px; font-size: 12px;',
+        chipActive:         'color: #c8a96e; background-color: rgba(200,169,110,0.14); border: 1px solid rgba(200,169,110,0.35); border-radius: 20px; font-size: 12px;',
+        chipActiveHover:    'color: #dfc080; background-color: rgba(200,169,110,0.22); border: 1px solid rgba(200,169,110,0.50); border-radius: 20px; font-size: 12px;',
         sectionLabel:       'color: rgba(212,207,200,0.28);',
         sectionLine:        'background-color: rgba(255,220,180,0.06);',
         resultHover:        'background-color: rgba(255,220,180,0.05);',
@@ -227,10 +230,10 @@ const THEMES = {
         searchRow:          'border-bottom: 1px solid rgba(0,0,0,0.07);',
         searchEntry:        'color: #1c1c2e; caret-color: #3a6bc9;',
         chipRow:            'border-bottom: 1px solid rgba(0,0,0,0.07); background-color: rgba(0,0,0,0.02);',
-        chip:               'color: rgba(28,28,46,0.55); background-color: rgba(0,0,0,0.05); border: 1px solid rgba(0,0,0,0.10); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipHover:          'color: #1c1c2e; background-color: rgba(0,0,0,0.10); border: 1px solid rgba(0,0,0,0.18); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActive:         'color: #3a6bc9; background-color: rgba(58,107,201,0.10); border: 1px solid rgba(58,107,201,0.35); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActiveHover:    'color: #2a5bb9; background-color: rgba(58,107,201,0.17); border: 1px solid rgba(58,107,201,0.50); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
+        chip:               'color: rgba(28,28,46,0.55); background-color: rgba(0,0,0,0.05); border: 1px solid rgba(0,0,0,0.10); border-radius: 20px; font-size: 12px;',
+        chipHover:          'color: #1c1c2e; background-color: rgba(0,0,0,0.10); border: 1px solid rgba(0,0,0,0.18); border-radius: 20px; font-size: 12px;',
+        chipActive:         'color: #3a6bc9; background-color: rgba(58,107,201,0.10); border: 1px solid rgba(58,107,201,0.35); border-radius: 20px; font-size: 12px;',
+        chipActiveHover:    'color: #2a5bb9; background-color: rgba(58,107,201,0.17); border: 1px solid rgba(58,107,201,0.50); border-radius: 20px; font-size: 12px;',
         sectionLabel:       'color: rgba(28,28,46,0.38);',
         sectionLine:        'background-color: rgba(0,0,0,0.07);',
         resultHover:        'background-color: rgba(0,0,0,0.04);',
@@ -251,10 +254,10 @@ const THEMES = {
         searchRow:          'border-bottom: 1px solid rgba(220,180,255,0.10);',
         searchEntry:        'color: #e8d8f0; caret-color: #d4a8e8;',
         chipRow:            'border-bottom: 1px solid rgba(220,180,255,0.10); background-color: rgba(0,0,0,0.18);',
-        chip:               'color: rgba(232,216,240,0.5); background-color: rgba(220,180,255,0.05); border: 1px solid rgba(220,180,255,0.12); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipHover:          'color: #e8d8f0; background-color: rgba(220,180,255,0.10); border: 1px solid rgba(220,180,255,0.22); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActive:         'color: #d4a8e8; background-color: rgba(212,168,232,0.16); border: 1px solid rgba(212,168,232,0.38); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActiveHover:    'color: #e8c4f8; background-color: rgba(212,168,232,0.24); border: 1px solid rgba(212,168,232,0.52); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
+        chip:               'color: rgba(232,216,240,0.5); background-color: rgba(220,180,255,0.05); border: 1px solid rgba(220,180,255,0.12); border-radius: 20px; font-size: 12px;',
+        chipHover:          'color: #e8d8f0; background-color: rgba(220,180,255,0.10); border: 1px solid rgba(220,180,255,0.22); border-radius: 20px; font-size: 12px;',
+        chipActive:         'color: #d4a8e8; background-color: rgba(212,168,232,0.16); border: 1px solid rgba(212,168,232,0.38); border-radius: 20px; font-size: 12px;',
+        chipActiveHover:    'color: #e8c4f8; background-color: rgba(212,168,232,0.24); border: 1px solid rgba(212,168,232,0.52); border-radius: 20px; font-size: 12px;',
         sectionLabel:       'color: rgba(232,216,240,0.30);',
         sectionLine:        'background-color: rgba(220,180,255,0.08);',
         resultHover:        'background-color: rgba(220,180,255,0.06);',
@@ -275,10 +278,10 @@ const THEMES = {
         searchRow:          'border-bottom: 1px solid rgba(255,255,255,0.06);',
         searchEntry:        'color: #c8c8c8; caret-color: #7ab87a;',
         chipRow:            'border-bottom: 1px solid rgba(255,255,255,0.05); background-color: rgba(0,0,0,0.25);',
-        chip:               'color: rgba(200,200,200,0.35); background-color: transparent; border: 1px solid rgba(255,255,255,0.06); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipHover:          'color: rgba(200,200,200,0.6); background-color: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActive:         'color: #7ab87a; background-color: rgba(122,184,122,0.12); border: 1px solid rgba(122,184,122,0.30); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
-        chipActiveHover:    'color: #96cc96; background-color: rgba(122,184,122,0.20); border: 1px solid rgba(122,184,122,0.45); border-radius: 20px; padding: 3px 10px; font-size: 12px;',
+        chip:               'color: rgba(200,200,200,0.35); background-color: transparent; border: 1px solid rgba(255,255,255,0.06); border-radius: 20px; font-size: 12px;',
+        chipHover:          'color: rgba(200,200,200,0.6); background-color: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; font-size: 12px;',
+        chipActive:         'color: #7ab87a; background-color: rgba(122,184,122,0.12); border: 1px solid rgba(122,184,122,0.30); border-radius: 20px; font-size: 12px;',
+        chipActiveHover:    'color: #96cc96; background-color: rgba(122,184,122,0.20); border: 1px solid rgba(122,184,122,0.45); border-radius: 20px; font-size: 12px;',
         sectionLabel:       'color: rgba(200,200,200,0.22);',
         sectionLine:        'background-color: rgba(255,255,255,0.04);',
         resultHover:        'background-color: rgba(255,255,255,0.04);',
@@ -1062,25 +1065,35 @@ export const LauncherWidget = GObject.registerClass(
             return this._hwCanvas ?? null;
         }
 
-        // Break the chips into as many rows as the launcher width needs, rather
-        // than have them cut short. Sizes are only known once on the stage.
-        _wrapChips() {
+        // Keep the chips on one line: first by tightening them, and only in a
+        // very narrow launcher by using more rows. Sizes are only known once on
+        // the stage.
+        _fitChips() {
             const chips = Object.values(this._chips);
             const first = this._chipBox.get_first_child();
-            const gap   = first.get_theme_node().get_length('spacing');
             const frame = this.get_theme_node();
             const avail = this.width - this._chipBox.get_theme_node().get_horizontal_padding()
                 - frame.get_border_width(St.Side.LEFT) - frame.get_border_width(St.Side.RIGHT);
 
+            const widthOf = chip => chip.get_preferred_width(-1)[1];
+            const gap     = () => first.get_theme_node().get_length('spacing');
+            const fits    = () => chips.reduce((sum, c) => sum + widthOf(c) + gap(), -gap()) <= avail;
+            if (fits()) return;
+
+            first.add_style_class_name('compact');
+            for (const [id, label] of Object.entries(SHORT_CHIP_LABELS))
+                this._chips[id]?.set_label(label);
+            if (fits()) return;
+
             let row = first, used = 0;
             for (const chip of chips) {
-                const [, width] = chip.get_preferred_width(-1);
-                if (used > 0 && used + gap + width > avail) {
-                    row = new St.BoxLayout({ style_class: 'katip-chip-row' });
+                const width = widthOf(chip);
+                if (used > 0 && used + gap() + width > avail) {
+                    row = new St.BoxLayout({ style_class: 'katip-chip-row compact' });
                     this._chipBox.add_child(row);
                     used = 0;
                 }
-                used += (used > 0 ? gap : 0) + width;
+                used += (used > 0 ? gap() : 0) + width;
                 if (row !== first) {
                     first.remove_child(chip);
                     row.add_child(chip);
@@ -1089,7 +1102,7 @@ export const LauncherWidget = GObject.registerClass(
         }
 
         grabFocus(savedText = '') {
-            this._wrapChips();
+            this._fitChips();
             global.stage.set_key_focus(this._entry);
             this._entry.grab_key_focus();
             this._connectSystemThemeSignals();
